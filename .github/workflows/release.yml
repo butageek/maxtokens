@@ -1,0 +1,108 @@
+# Release: pushing a version tag (v0.1.0) builds the tray app on windows-latest
+# MSVC and publishes a GitHub Release with three files:
+#
+#   maxtokens-<version>-win64.zip   the portable exe (+ LICENSE, README) — the
+#                                   install unit, what tools/install.ps1 fetches
+#   SHA256SUMS.txt                  checksum of the zip — the installer refuses
+#                                   a zip that does not match it
+#   release notes                   the body of the annotated tag
+#
+# No NSIS bundle and no tauri-action: a plain `cargo build --release` (the
+# app crate embeds ui/dist at compile time, so the UI is built first).
+#
+# The asset name pattern `maxtokens-<version>-win64.zip` is a contract with
+# tools/install.ps1 — rename it there too if it ever changes here.
+#
+# NEVER build releases with windows-gnu/mingw: mingw cannot link Microsoft's
+# static WebView2Loader lib, so the exe dies at startup with
+# STATUS_DLL_NOT_FOUND on user machines. MSVC only (pound's lesson).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # creating the release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The release notes are the annotated tag's message: fetch the tag
+          # object, not just the commit it points to.
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Verify the tag matches the workspace version
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          CARGO_VER="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if ! [[ "$TAG_VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Not a release tag (expected vX.Y.Z): $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          if [ "$TAG_VER" != "$CARGO_VER" ]; then
+            echo "Version mismatch: tag=$GITHUB_REF_NAME workspace=$CARGO_VER" >&2
+            echo "Bump [workspace.package] version in Cargo.toml, commit, then tag that commit." >&2
+            exit 1
+          fi
+          echo "Releasing $CARGO_VER"
+
+      - name: Build UI (type-checks, unit-tests and bundles the panel)
+        working-directory: ui
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Build the tray app (MSVC)
+        run: cargo build --release -p maxtokens
+
+      - name: Package (zip + SHA256SUMS.txt + release notes)
+        shell: bash
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p dist/stage
+          cp target/release/maxtokens.exe LICENSE README.md dist/stage/
+          tar -a -cf "dist/maxtokens-${VER}-win64.zip" -C dist/stage .
+          (cd dist && sha256sum "maxtokens-${VER}-win64.zip" > SHA256SUMS.txt)
+          # Release notes = the annotated tag's message; a lightweight tag has
+          # none, so fall back to a one-liner rather than an empty body.
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > dist/notes.md
+          if ! grep -q '[^[:space:]]' dist/notes.md; then
+            echo "MaxTokens $GITHUB_REF_NAME" > dist/notes.md
+          fi
+          ls -l dist
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Idempotent: re-pushing a tag replaces the assets and the notes of the
+        # existing release instead of failing.
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists: refreshing its assets and notes"
+            gh release upload "$TAG" dist/maxtokens-*-win64.zip dist/SHA256SUMS.txt --clobber
+            gh release edit "$TAG" --notes-file dist/notes.md
+          else
+            gh release create "$TAG" dist/maxtokens-*-win64.zip dist/SHA256SUMS.txt \
+              --title "$TAG" --notes-file dist/notes.md --latest
+          fi
