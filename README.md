@@ -8,7 +8,7 @@ Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding
 
 ## Status
 
-Scaffolded: a Cargo workspace with the `usage-core` library (provider adapters, scheduler, config, OS-keyring secrets), the `maxtokens` CLI, a Tauri 2 tray app crate and a Vite + React panel. `cargo test -p usage-core` passes; the tray app type-checks for the Windows target. No installable build yet — the first release appears under [Releases](https://github.com/butageek/maxtokens/releases) once a `v*` tag is pushed.
+Scaffolded: a Cargo workspace with the `usage-core` library (provider adapters, scheduler, config, OS-keyring secrets), the `maxtokens` CLI, a Tauri 2 tray app crate and a Vite + React panel. `cargo test -p usage-core` passes; the tray app type-checks for the Windows target. No installable build yet (CI only; a release workflow comes with the first build).
 
 ## Design notes
 

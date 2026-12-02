@@ -83,9 +83,8 @@ opens a socket (mock transport); the keyring round-trip test is `#[ignore]`d.
 
 ## Release
 
-Bump `[workspace.package] version`, commit, `git tag vX.Y.Z && git push origin
-main --tags`. `release.yml` builds on `windows-latest` **MSVC** with
-`tauri-apps/tauri-action` (NSIS installer + portable zip + SHA256SUMS). Never
-windows-gnu: mingw cannot link the static WebView2Loader (STATUS_DLL_NOT_FOUND
-on user machines — pound's lesson). Rewrite the notes afterwards:
-`gh release edit vX.Y.Z --notes-file <file>`.
+Deferred: CI only until there is an installable build. When a release
+workflow returns it must build on `windows-latest` **MSVC** with
+`tauri-apps/tauri-action` — never windows-gnu (mingw cannot link the static
+WebView2Loader; STATUS_DLL_NOT_FOUND on user machines — pound's lesson) — and
+the tag must equal `[workspace.package] version`.

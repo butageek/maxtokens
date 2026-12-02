@@ -3,7 +3,8 @@
 # job), the UI build, and the tray app linted and tested on Windows (MSVC).
 #
 # Runs on pull requests, manual dispatch, and every push to main (this repo
-# lands directly on main; tags get the full validation via release.yml).
+# lands directly on main). There is no release workflow yet — it comes back
+# with the first installable build.
 
 name: CI
 
