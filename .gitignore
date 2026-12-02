@@ -19,3 +19,5 @@ Thumbs.db
 .env.*
 # Logs
 *.log
+# Python
+__pycache__/

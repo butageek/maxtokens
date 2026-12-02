@@ -59,7 +59,10 @@ The app crate's own tests (`cargo test -p maxtokens`: tray text, updater
 state machine and version compare) need the Windows job in CI — or a Linux
 box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
 either; on Linux they can be syntax-checked and dry-run with a portable
-`pwsh` (pass `-InstallDir` so everything stays in one folder).
+`pwsh` (pass `-InstallDir` so everything stays in one folder). CI's Windows
+job parses both scripts (`Parser::ParseFile`, fail on errors) and lints the
+app crate in the release profile too — the single-instance/`--quit` path
+only exists under `not(debug_assertions)`.
 
 ## Rust → UI bridge
 
@@ -77,7 +80,13 @@ install unit and the official installer is the upgrader**; the tray app's
 - **Release flow:** bump `[workspace.package] version` in `Cargo.toml`,
   commit to `main`, `git tag -a vX.Y.Z -m "<notes>"` (the tag body becomes the
   release notes), `git push origin vX.Y.Z`. `.github/workflows/release.yml`
-  builds on `windows-latest` **MSVC** and publishes
+  builds on `windows-latest` **MSVC** with the static CRT
+  (`RUSTFLAGS=-C target-feature=+crt-static`: user machines may lack the VC++
+  redistributable), refuses an exe that imports a DLL we do not ship
+  (`tools/check_dll_imports.py` — VCRUNTIME140/MSVCP140, or WebView2Loader from
+  a mingw build), packages with `tools/package.py` (Python's `zipfile`; the
+  `tar` on a Windows runner under `shell: bash` is GNU tar and does not make
+  zips; the archive is read back with `testzip()`), and publishes
   `maxtokens-<version>-win64.zip` (the exe + LICENSE + README),
   `SHA256SUMS.txt` and the notes. It fails when the tag does not equal the
   workspace version, and is idempotent on a re-pushed tag. No NSIS, no
@@ -85,11 +94,15 @@ install unit and the official installer is the upgrader**; the tray app's
 - **Install / upgrade** (PowerShell 7, no admin, `%LOCALAPPDATA%\MaxTokens`,
   Start Menu shortcut, starts the app):
   `irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 | iex`
-  — the same command upgrades in place. **Uninstall:** the same with
-  `uninstall.ps1`. Windows PowerShell 5.1 cannot `iex` a script with a
-  `param()` block: the README carries the file form for it. Options:
-  `-Version`, `-DownloadUrl`, `-InstallDir`, `-Force`, `-AddToPath`, `-NoLaunch`,
-  `-SkipChecksum` (header of `tools/install.ps1`).
+  — the same command upgrades in place (the new exe is copied beside the old
+  one and renamed over it). **Uninstall:** the same with `uninstall.ps1`; it
+  only acts on a folder that holds `maxtokens.exe`, so an install made with
+  `-InstallDir` needs the same `-InstallDir` again and an explicit folder
+  without the exe is reported and left alone. Windows PowerShell 5.1 cannot
+  `iex` a script with a `param()` block: the README carries the file form for
+  it. Options: `-Version`, `-DownloadUrl` (https only), `-InstallDir`,
+  `-Force`, `-AddToPath`, `-NoLaunch`, `-SkipChecksum` (header of
+  `tools/install.ps1`). `GITHUB_TOKEN` is only ever sent to GitHub hosts.
 - **The asset name `maxtokens-<version>-win64.zip` and `SHA256SUMS.txt` are a
   contract** between `release.yml`, the installer and the README: change all
   three together. The installer refuses a zip whose SHA-256 is not in the
@@ -102,15 +115,16 @@ install unit and the official installer is the upgrader**; the tray app's
   else (garbage, a prerelease suffix) is "not newer" — a bad tag is never
   installed. A newer tag adds **Install update vX.Y.Z** to the tray menu;
   clicking it spawns `pwsh -NoProfile -NonInteractive -ExecutionPolicy
-  Bypass -Command <download tools/install.ps1, run it as a file>` (`pwsh`
-  from PATH or `%ProgramFiles%\PowerShell\7`, else the absolute Windows
-  PowerShell 5.1 — always an absolute path, never a bare name), stdout+stderr
-  appended to `%LOCALAPPDATA%\MaxTokens\update.log`. The installer stops this
-  process at its replace step and relaunches it; **if the installer exits while
-  we are still alive it gave up** (download failed, …): the state becomes
+  Bypass -Command <download tools/install.ps1 with irm -UseBasicParsing, run
+  it as a file>` (`pwsh` from PATH or `%ProgramFiles%\PowerShell\7`, else the
+  absolute Windows PowerShell 5.1 — always an absolute path, never a bare
+  name), stdout+stderr appended to `%LOCALAPPDATA%\MaxTokens\update.log`. The
+  installer stops this process at its replace step and relaunches it; **if the
+  installer exits while we are still alive it gave up** (download failed, …),
+  or it could not be spawned at all: either way the state becomes
   `InstallFailed`, the item stays (retry) and the status line points at the
-  log. Installing is never automatic. "Releases page" opens the browser
-  (`tauri-plugin-opener`).
+  log, which carries the reason. Installing is never automatic. "Releases
+  page" opens the browser (`tauri-plugin-opener`).
 - **Clean stop of a tray app:** `CloseMainWindow` cannot reach one (the only
   window is hidden, and hides again on close), and a force-killed tray app
   leaves a ghost icon. So release builds register `tauri-plugin-single-instance`

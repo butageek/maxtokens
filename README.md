@@ -28,13 +28,15 @@ Downloads the latest release, verifies its SHA-256 against `SHA256SUMS.txt`, ins
 irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/uninstall.ps1 | iex
 ```
 
+Installed with `-InstallDir`? Pass the same `-InstallDir` to the uninstaller; it only acts on a folder that holds `maxtokens.exe`.
+
 Windows PowerShell 5.1 cannot `iex` a script with a parameter block. There, save the script and run it as a file (the same form works for `uninstall.ps1`):
 
 ```powershell
 powershell -c "irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 -OutFile $env:TEMP\maxtokens-install.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\maxtokens-install.ps1"
 ```
 
-Options — `-Version X.Y.Z`, `-DownloadUrl <zip>`, `-InstallDir <dir>`, `-AddToPath`, `-Force`, `-NoLaunch`, `-SkipChecksum` — are documented at the top of [`tools/install.ps1`](tools/install.ps1).
+Options — `-Version X.Y.Z`, `-DownloadUrl <https url>`, `-InstallDir <dir>`, `-AddToPath`, `-Force`, `-NoLaunch`, `-SkipChecksum` — are documented at the top of [`tools/install.ps1`](tools/install.ps1).
 
 Then set your keys (environment variables only — nothing is written to disk): `setx ZAI_API_KEY <key>` and/or `setx OPENCODE_GO_API_KEY <key>`, then open a new terminal and start MaxTokens from the Start menu.
 

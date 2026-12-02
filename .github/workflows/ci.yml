@@ -4,7 +4,6 @@
 #
 # Runs on pull requests, manual dispatch, and every push to main (this repo
 # lands directly on main). Releases are cut by release.yml (tag `v*`).
-
 name: CI
 
 on:
@@ -81,6 +80,30 @@ jobs:
 
       - name: Clippy (superset of cargo check) for the tray app
         run: cargo clippy -p maxtokens --all-targets -- -D warnings
+
+      # Release builds register the single-instance plugin and the --quit path
+      # behind `not(debug_assertions)`; this is the only place CI compiles them.
+      - name: Clippy, release profile (the release-only single-instance path)
+        run: cargo clippy --release --target x86_64-pc-windows-msvc -p maxtokens --all-targets -- -D warnings
+
+      # The installer and uninstaller are `irm | iex`'d by users and spawned by
+      # the in-app updater; nothing else compiles them, so parse them here.
+      - name: Parse the PowerShell scripts (tools/install.ps1, tools/uninstall.ps1)
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($script in 'tools/install.ps1', 'tools/uninstall.ps1') {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              $errors | ForEach-Object { Write-Host ("{0}:{1}: {2}" -f $script, $_.Extent.StartLineNumber, $_.Message) }
+            }
+            else {
+              Write-Host "$script parses ($($tokens.Count) tokens)"
+            }
+          }
+          if ($failed) { exit 1 }
 
       - name: Unit tests for the tray app (host logic, no window)
         run: cargo test -p maxtokens
