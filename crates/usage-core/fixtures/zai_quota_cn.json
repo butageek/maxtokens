@@ -1,0 +1,12 @@
+{
+  "code": 200,
+  "success": true,
+  "data": {
+    "level": "max",
+    "planName": "GLM Coding Max",
+    "limits": [
+      { "type": "CREDIT_LIMIT", "unit": 5, "number": 300, "usage": 2000, "currentValue": 1200, "remaining": 800, "percentage": 60, "nextResetTime": "1781452554156" },
+      { "type": "CREDIT_LIMIT", "unit": 6, "number": 1, "usage": 10000, "currentValue": 13000, "remaining": 0, "percentage": 130, "nextResetTime": null }
+    ]
+  }
+}

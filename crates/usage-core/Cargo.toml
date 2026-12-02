@@ -1,0 +1,22 @@
+[package]
+name = "usage-core"
+description = "Provider adapters, scheduling, config and secret handling for MaxTokens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+dirs = "7"
+keyring = { version = "4", default-features = false, features = ["v1"] }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tempfile = "3"
