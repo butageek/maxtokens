@@ -1,0 +1,91 @@
+# AGENTS.md — MaxTokens playbook
+
+Notes for humans *and* AI coding agents. Same conventions as
+[pound](https://github.com/butageek/pound) and
+[linkport](https://github.com/butageek/linkport) (same author): Windows-first,
+direct to `main`, no PRs. Keep it an MVP.
+
+## What this is
+
+A system-tray app (Rust, Tauri 2) showing how much of each AI coding-plan
+quota is left and when it resets — OpenCode Go and z.ai GLM Coding Plan
+(`api.z.ai` / `open.bigmodel.cn`) at launch — plus a CLI (`maxtokens --json`)
+with the same data. Windows first; macOS/Linux later.
+
+| Layer | Where | Rule |
+|---|---|---|
+| Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `scheduler.rs`, `config.rs`, `secrets.rs`. |
+| CLI | `crates/usage-cli/` | Binary `maxtokens`: `--json`, `--watch`, `--provider`, `--config`, `login`/`logout`/`providers`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (config + keys → scheduler, tooltip/menu text; no Tauri types) and `app.rs` (tray, hidden panel toggled by click, UI thread). |
+| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom` only. Reads `window.__MAXTOKENS__` (injected by the app) or a mock. `npm run build` → `ui/dist`. |
+
+## Environment
+
+- Dev on Linux/WSL, ship Windows. The Tauri crate needs webkit2gtk on Linux, so
+  the Linux gates exclude it and the Windows code is checked through the gnu
+  target (check only — never release from it):
+  ```bash
+  rustup target add x86_64-pc-windows-gnu   # once
+  cd ui && npm run build && cd ..           # the app crate embeds ui/dist
+  cargo check --target x86_64-pc-windows-gnu -p maxtokens
+  ```
+- Node 24. Two npm projects on purpose: the repo root holds only
+  `@tauri-apps/cli` (it must run from the root, where `src-tauri/` lives);
+  `ui/` is the panel. Rust stable (1.92+).
+
+## Commands
+
+```bash
+cargo fmt --all && cargo clippy --workspace --exclude maxtokens --all-targets -- -D warnings
+cargo test --workspace --exclude maxtokens
+cd ui && npm ci && npm test && npm run build && cd ..
+cargo clippy --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings
+cargo run -p usage-cli -- --help
+npm ci && cd ui && npm ci && cd .. && npm run app:dev      # tray app (Windows)
+```
+
+No host smoke test: the first real run happens on a Windows machine with a
+CI-built artifact. Everything below the shell is unit-tested.
+
+## Rust → UI bridge
+
+The UI thread evaluates `window.__MAXTOKENS__ = <Usage[]>;
+window.dispatchEvent(new Event('maxtokens:usage'))` whenever the readings
+change; `ui/src/data/source.ts` listens and falls back to demo data, so
+`npm run dev` in `ui/` shows the panel without Rust.
+
+## Providers
+
+- OpenCode Go: `GET https://opencode.ai/inference/go/v1/usage`, Bearer key,
+  `{"usage":{"rolling"|"weekly"|"monthly":{"status","percent","resetsAt"}}}`.
+- z.ai GLM Coding Plan (undocumented, used by z.ai's own plugins):
+  `GET {base}/api/monitor/usage/quota/limit`, Bearer key,
+  `{"code":200,"success":true,"data":{"level","limits":[{"type","unit","number","percentage","nextResetTime","usage","currentValue","remaining"}]}}`.
+  Window = `number × unit` (1 day, 3 hour, 5 minute, 6 week): (3,5)/(5,300)
+  = 5-hour pool, (6,1) = weekly, `CREDIT_LIMIT` is the newer name of the same
+  pools, `TIME_LIMIT` (5,1) = monthly MCP/web-search allowance. No plan →
+  `success:false, code:500`. Unit table per TokenBar (MIT).
+
+When a provider changes its API: write the new shape as a **synthetic**
+fixture first, make the parser test fail, then fix the parser. Fixtures are
+hand-written — no captured responses, no account ids. Nothing in `cargo test`
+opens a socket (mock transport); the keyring round-trip test is `#[ignore]`d.
+
+## Hygiene (public repo — owner's rule)
+
+- No personal data in files, fixtures, logs or commit messages: no names,
+  emails, `/home/<user>` paths, hostnames, IPs, tokens, cookies. Use `~`/`dirs`
+  in code, synthetic fixtures, generic examples in docs.
+- Commit with the repo-local identity only (`git config user.email` is the
+  `noreply` address; never touch global git config).
+- Code adapted from other MIT projects carries a one-line attribution comment.
+- Secrets go through the OS credential store (`keyring`), never plain files.
+
+## Release
+
+Bump `[workspace.package] version`, commit, `git tag vX.Y.Z && git push origin
+main --tags`. `release.yml` builds on `windows-latest` **MSVC** with
+`tauri-apps/tauri-action` (NSIS installer + portable zip + SHA256SUMS). Never
+windows-gnu: mingw cannot link the static WebView2Loader (STATUS_DLL_NOT_FOUND
+on user machines — pound's lesson). Rewrite the notes afterwards:
+`gh release edit vX.Y.Z --notes-file <file>`.
