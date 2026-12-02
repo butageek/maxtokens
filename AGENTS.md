@@ -16,7 +16,7 @@ with the same data. Windows first; macOS/Linux later.
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `scheduler.rs` (one thread per provider, last good reading kept). |
 | CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (env keys → scheduler, tooltip/menu text; no Tauri types) and `app.rs` (tray, hidden panel toggled by click, UI thread). |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (env keys → scheduler, tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested) and `app.rs` (tray, hidden panel toggled by click, UI thread, updater wiring). |
 | UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom` only. Reads `window.__MAXTOKENS__` (injected by the app) or a mock. `npm run build` → `ui/dist`. |
 
 ## Keys
@@ -55,12 +55,78 @@ npm ci && cd ui && npm ci && cd .. && npm run app:dev      # tray app (Windows)
 No host smoke test: the first real run happens on a Windows machine with a
 CI-built artifact. Everything below the shell is unit-tested.
 
+The app crate's own tests (`cargo test -p maxtokens`: tray text, updater
+state machine and version compare) need the Windows job in CI — or a Linux
+box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
+either; on Linux they can be syntax-checked and dry-run with a portable
+`pwsh` (pass `-InstallDir` so everything stays in one folder).
+
 ## Rust → UI bridge
 
 The UI thread evaluates `window.__MAXTOKENS__ = <Usage[]>;
 window.dispatchEvent(new Event('maxtokens:usage'))` whenever the readings
 change; `ui/src/data/source.ts` listens and falls back to demo data, so
 `npm run dev` in `ui/` shows the panel without Rust.
+
+## Distribution & updates
+
+Same pattern as linkport and pound (same author): **the portable exe is the
+install unit and the official installer is the upgrader**; the tray app's
+"update" action just runs it.
+
+- **Release flow:** bump `[workspace.package] version` in `Cargo.toml`,
+  commit to `main`, `git tag -a vX.Y.Z -m "<notes>"` (the tag body becomes the
+  release notes), `git push origin vX.Y.Z`. `.github/workflows/release.yml`
+  builds on `windows-latest` **MSVC** and publishes
+  `maxtokens-<version>-win64.zip` (the exe + LICENSE + README),
+  `SHA256SUMS.txt` and the notes. It fails when the tag does not equal the
+  workspace version, and is idempotent on a re-pushed tag. No NSIS, no
+  `tauri-action`: a plain `cargo build --release -p maxtokens`.
+- **Install / upgrade** (PowerShell 7, no admin, `%LOCALAPPDATA%\MaxTokens`,
+  Start Menu shortcut, starts the app):
+  `irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 | iex`
+  — the same command upgrades in place. **Uninstall:** the same with
+  `uninstall.ps1`. Windows PowerShell 5.1 cannot `iex` a script with a
+  `param()` block: the README carries the file form for it. Options:
+  `-Version`, `-DownloadUrl`, `-InstallDir`, `-Force`, `-AddToPath`, `-NoLaunch`,
+  `-SkipChecksum` (header of `tools/install.ps1`).
+- **The asset name `maxtokens-<version>-win64.zip` and `SHA256SUMS.txt` are a
+  contract** between `release.yml`, the installer and the README: change all
+  three together. The installer refuses a zip whose SHA-256 is not in the
+  release's `SHA256SUMS.txt`.
+- **In-app update** (`src-tauri/src/update.rs`): on startup (constant
+  `CHECK_UPDATES`, 3 s after the tray is up) and from the tray's "Check for
+  updates", `GET api.github.com/repos/butageek/maxtokens/releases/latest`
+  (the existing `ureq` agent, `User-Agent: maxtokens/<version>`) → `tag_name`.
+  `is_newer` is strict: exactly three numeric parts, `v` optional, anything
+  else (garbage, a prerelease suffix) is "not newer" — a bad tag is never
+  installed. A newer tag adds **Install update vX.Y.Z** to the tray menu;
+  clicking it spawns `pwsh -NoProfile -NonInteractive -ExecutionPolicy
+  Bypass -Command <download tools/install.ps1, run it as a file>` (`pwsh`
+  from PATH or `%ProgramFiles%\PowerShell\7`, else the absolute Windows
+  PowerShell 5.1 — always an absolute path, never a bare name), stdout+stderr
+  appended to `%LOCALAPPDATA%\MaxTokens\update.log`. The installer stops this
+  process at its replace step and relaunches it; **if the installer exits while
+  we are still alive it gave up** (download failed, …): the state becomes
+  `InstallFailed`, the item stays (retry) and the status line points at the
+  log. Installing is never automatic. "Releases page" opens the browser
+  (`tauri-plugin-opener`).
+- **Clean stop of a tray app:** `CloseMainWindow` cannot reach one (the only
+  window is hidden, and hides again on close), and a force-killed tray app
+  leaves a ghost icon. So release builds register `tauri-plugin-single-instance`
+  (debug builds do not, so a running installed MaxTokens never swallows
+  `npm run app:dev`): a second launch hands its argv to the running instance
+  and exits — `maxtokens.exe --quit` makes it quit like the tray's Quit, anything
+  else (Start menu) shows the panel. The installer and uninstaller send
+  `--quit` first, terminate after a 5 s grace period (`-Force` skips the wait).
+- **Script gotchas** (linkport's, still true here): GUI-subsystem exes need
+  `Start-Process`, not the call operator; `Write-Host` lands on stdout when
+  redirected (that is what `update.log` captures) — never *pipe* the installer's
+  output, this process is gone before it finishes; profiles with dots in the
+  name get 8.3 short-form TEMP/LOCALAPPDATA (canonicalize with
+  `Resolve-Path`/`GetFolderPath`, use `-LiteralPath`, guard cleanup with
+  try/catch); the user PATH is read/written through the registry API so its
+  REG_EXPAND_SZ kind and `%VAR%` entries survive.
 
 ## Providers
 
@@ -91,8 +157,13 @@ opens a socket (mock transport) or reads a key variable.
 
 ## Release
 
-Deferred: CI only until there is an installable build. When a release
-workflow returns it must build on `windows-latest` **MSVC** with
-`tauri-apps/tauri-action` — never windows-gnu (mingw cannot link the static
-WebView2Loader; STATUS_DLL_NOT_FOUND on user machines — pound's lesson) — and
-the tag must equal `[workspace.package] version`.
+Tag `vX.Y.Z` on `main` → `release.yml` (windows-latest **MSVC**) → GitHub
+Release with `maxtokens-<version>-win64.zip`, `SHA256SUMS.txt` and the
+annotated tag's message as notes. Details under "Distribution & updates".
+
+**Never windows-gnu/mingw**: mingw cannot link the static WebView2Loader;
+the exe dies at startup with STATUS_DLL_NOT_FOUND on user machines (pound's
+lesson). The gnu target on the dev box is for `cargo check`/`clippy` only —
+never a release from it. The tag must equal `[workspace.package] version`.
+
+Releasing is the owner's call: an agent never tags, never publishes.
