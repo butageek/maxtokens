@@ -36,7 +36,7 @@ use std::sync::Mutex;
 use serde::Deserialize;
 
 use crate::error::{Error, Result};
-use crate::http::{get_json, Http, Request};
+use crate::http::{self, Http, Request};
 use crate::model::{clamp_percent, Provider, QuotaWindow, Scope};
 
 pub const INTERNATIONAL_BASE_URL: &str = "https://api.z.ai";
@@ -124,8 +124,31 @@ impl crate::provider::Provider for Zai {
     }
 
     fn usage(&self) -> Result<Vec<QuotaWindow>> {
-        let response = get_json(self.http.as_ref(), self.site.provider(), &self.request())?;
-        let parsed = parse_quota(&response.body, chrono::Utc::now())?;
+        let provider = self.site.provider();
+        let request = self.request();
+        let response = http::send(self.http.as_ref(), provider, &request)?;
+        let now = chrono::Utc::now();
+        // z.ai explains account problems (no coding plan, …) in the body and does not
+        // always pair them with a clean status, so look at the envelope first.
+        let data = match (
+            http::is_success(response.status),
+            envelope(&response.body, provider),
+        ) {
+            (true, Envelope::Ok(data)) => data,
+            (true, Envelope::NotJson(e)) => {
+                return Err(Error::protocol(
+                    provider.id(),
+                    format!("cannot parse quota JSON: {e}"),
+                ))
+            }
+            (false, Envelope::Failed(e)) if no_plan(&e) => return Err(e),
+            (false, Envelope::Failed(_)) if matches!(response.status, 401 | 403) => {
+                return Err(http::status_error(provider, &request, response));
+            }
+            (_, Envelope::Failed(e)) => return Err(e),
+            (false, _) => return Err(http::status_error(provider, &request, response)),
+        };
+        let parsed = windows(provider, data, now)?;
         *self.plan.lock().unwrap() = parsed.plan;
         Ok(parsed.windows)
     }
@@ -136,7 +159,7 @@ impl crate::provider::Provider for Zai {
 }
 
 #[derive(Deserialize)]
-struct Envelope {
+struct Envelope_ {
     #[serde(default)]
     code: Option<i64>,
     #[serde(default)]
@@ -184,32 +207,68 @@ pub struct Parsed {
     pub plan: Option<String>,
 }
 
-pub fn parse_quota(body: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Parsed> {
-    let id = Provider::Zai.id();
-    let envelope: Envelope = serde_json::from_str(body)
-        .map_err(|e| Error::protocol(id, format!("cannot parse quota JSON: {e}")))?;
-    if !envelope.success || envelope.code.is_some_and(|c| c != 200) {
-        let msg = envelope.msg.unwrap_or_default();
-        let msg = msg.trim();
-        if msg.contains("coding plan") {
-            return Err(Error::protocol(
-                id,
-                "this key has no GLM Coding Plan (subscribe on z.ai or open.bigmodel.cn)",
-            ));
-        }
-        return Err(Error::protocol(
-            id,
-            format!(
-                "quota API error (code {}): {}",
-                envelope.code.unwrap_or(0),
-                msg
-            ),
-        ));
+/// The body of a 2xx response as windows (what the parser tests exercise).
+pub fn parse_quota(
+    provider: Provider,
+    body: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Parsed> {
+    match envelope(body, provider) {
+        Envelope::Ok(data) => windows(provider, data, now),
+        Envelope::Failed(e) => Err(e),
+        Envelope::NotJson(e) => Err(Error::protocol(
+            provider.id(),
+            format!("cannot parse quota JSON: {e}"),
+        )),
     }
-    let data = envelope
-        .data
-        .ok_or_else(|| Error::protocol(id, "response has no data"))?;
+}
 
+enum Envelope {
+    Ok(Data),
+    /// `success: false` (or a non-200 `code`): the body explains the failure.
+    Failed(Error),
+    NotJson(serde_json::Error),
+}
+
+const NO_PLAN: &str = "this key has no GLM Coding Plan (subscribe on z.ai or open.bigmodel.cn)";
+
+fn no_plan(error: &Error) -> bool {
+    matches!(error, Error::Protocol { message, .. } if message == NO_PLAN)
+}
+
+fn envelope(body: &str, provider: Provider) -> Envelope {
+    let id = provider.id();
+    let parsed: std::result::Result<Envelope_, serde_json::Error> = serde_json::from_str(body);
+    match parsed {
+        Ok(envelope) => {
+            if !envelope.success || envelope.code.is_some_and(|c| c != 200) {
+                let msg = envelope.msg.unwrap_or_default();
+                let msg = msg.trim();
+                let error = if msg.contains("coding plan") {
+                    Error::protocol(id, NO_PLAN)
+                } else {
+                    Error::protocol(
+                        id,
+                        format!(
+                            "quota API error (code {}): {}",
+                            envelope.code.unwrap_or(0),
+                            msg
+                        ),
+                    )
+                };
+                return Envelope::Failed(error);
+            }
+            match envelope.data {
+                Some(data) => Envelope::Ok(data),
+                None => Envelope::Failed(Error::protocol(id, "response has no data")),
+            }
+        }
+        Err(e) => Envelope::NotJson(e),
+    }
+}
+
+fn windows(provider: Provider, data: Data, now: chrono::DateTime<chrono::Utc>) -> Result<Parsed> {
+    let id = provider.id();
     let mut keyed: Vec<(QuotaWindow, i64)> = Vec::new();
     for (index, limit) in data.limits.iter().enumerate() {
         if let Some(window) = limit_to_window(id, index, limit, now)? {
@@ -226,9 +285,25 @@ pub fn parse_quota(body: &str, now: chrono::DateTime<chrono::Utc>) -> Result<Par
             .then_with(|| a.1.cmp(&b.1))
             .then_with(|| a.0.id.cmp(&b.0.id))
     });
+    // The same pool can appear twice (TOKENS_LIMIT in hours and CREDIT_LIMIT in
+    // minutes both spell "5-hour"); keep one entry per (scope, window length),
+    // preferring the copy that carries counters.
+    let mut windows: Vec<(QuotaWindow, i64)> = Vec::new();
+    for entry in keyed {
+        match windows
+            .iter_mut()
+            .find(|(w, minutes)| w.scope == entry.0.scope && *minutes == entry.1)
+        {
+            Some(existing) if existing.0.amount.is_none() && entry.0.amount.is_some() => {
+                *existing = entry
+            }
+            Some(_) => {}
+            None => windows.push(entry),
+        }
+    }
     let plan = data.plan_name.or_else(|| data.level.map(capitalize));
     Ok(Parsed {
-        windows: keyed.into_iter().map(|(w, _)| w).collect(),
+        windows: windows.into_iter().map(|(w, _)| w).collect(),
         plan,
     })
 }
@@ -405,6 +480,8 @@ fn parse_reset(
     };
     match millis {
         None | Some(0) => Ok(None),
+        // Some deployments send epoch seconds; below ~1973 in ms it must be seconds.
+        Some(stamp) if stamp < 100_000_000_000 => Ok(chrono::DateTime::from_timestamp(stamp, 0)),
         Some(ms) => Ok(chrono::DateTime::from_timestamp_millis(ms)),
     }
 }
@@ -430,13 +507,17 @@ mod tests {
         Utc.timestamp_millis_opt(v).unwrap()
     }
 
+    fn ts(v: i64) -> chrono::DateTime<Utc> {
+        Utc.timestamp_opt(v, 0).unwrap()
+    }
+
     fn h(hours: i64) -> chrono::DateTime<Utc> {
         now() + chrono::Duration::hours(hours)
     }
 
     #[test]
     fn international_shape_gives_5h_weekly_and_mcp() {
-        let parsed = parse_quota(&fixture("zai_quota_intl.json"), now()).unwrap();
+        let parsed = parse_quota(Provider::Zai, &fixture("zai_quota_intl.json"), now()).unwrap();
         let ids: Vec<&str> = parsed.windows.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, ["five-hour", "weekly", "mcp"]);
         let labels: Vec<&str> = parsed.windows.iter().map(|w| w.label.as_str()).collect();
@@ -477,7 +558,7 @@ mod tests {
 
     #[test]
     fn credit_limits_and_minute_units_are_recognized() {
-        let parsed = parse_quota(&fixture("zai_quota_cn.json"), now()).unwrap();
+        let parsed = parse_quota(Provider::Zai, &fixture("zai_quota_cn.json"), now()).unwrap();
         let ids: Vec<&str> = parsed.windows.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -511,7 +592,7 @@ mod tests {
             {"type":"TOKENS_LIMIT","unit":3,"number":5,"usage":1000,"currentValue":250,"remaining":750},
             {"type":"CREDIT_LIMIT","unit":6,"number":1,"usage":800,"remaining":200}
         ]}}"#;
-        let parsed = parse_quota(body, now()).unwrap();
+        let parsed = parse_quota(Provider::Zai, body, now()).unwrap();
         assert_eq!(parsed.windows[0].used_percent, 25.0, "currentValue / usage");
         assert_eq!(
             parsed.windows[1].used_percent, 75.0,
@@ -531,15 +612,19 @@ mod tests {
                 {{"type":"TOKENS_LIMIT","unit":6,"number":1,"percentage":20,"nextResetTime":"{bogus}"}}
             ]}}}}"#
         );
-        let parsed = parse_quota(&body, now()).unwrap();
+        let parsed = parse_quota(Provider::Zai, &body, now()).unwrap();
         assert_eq!(parsed.windows[0].resets_at, Some(h(3)));
         assert_eq!(
             parsed.windows[1].resets_at,
             Some(h(30)),
             "numeric strings parse; only the 5-hour window is guarded"
         );
-        let parsed =
-            parse_quota(&body.replace(&sane.to_string(), &bogus.to_string()), now()).unwrap();
+        let parsed = parse_quota(
+            Provider::Zai,
+            &body.replace(&sane.to_string(), &bogus.to_string()),
+            now(),
+        )
+        .unwrap();
         assert!(
             parsed.windows[0].resets_at.is_none(),
             "30h is impossible for a 5-hour window"
@@ -576,12 +661,15 @@ mod tests {
 
     #[test]
     fn no_plan_and_api_errors_are_reported_with_context() {
-        let err = parse_quota(&fixture("zai_no_plan.json"), now()).unwrap_err();
+        let err = parse_quota(Provider::Zai, &fixture("zai_no_plan.json"), now()).unwrap_err();
         let msg = err.to_string();
         assert!(msg.starts_with("zai: "), "{msg}");
+        let err = parse_quota(Provider::ZaiCn, &fixture("zai_no_plan.json"), now()).unwrap_err();
+        assert!(err.to_string().starts_with("zai-cn: "), "{err}");
         assert!(msg.contains("no GLM Coding Plan"), "{msg}");
 
         let err = parse_quota(
+            Provider::Zai,
             r#"{"success":false,"code":429,"msg":"too many requests"}"#,
             now(),
         )
@@ -597,9 +685,10 @@ mod tests {
             r#"{"success":true}"#,
             r#"{"success":true,"data":{"limits":[]}}"#,
         ] {
-            assert!(parse_quota(body, now()).is_err(), "{body:?}");
+            assert!(parse_quota(Provider::Zai, body, now()).is_err(), "{body:?}");
         }
         let err = parse_quota(
+            Provider::Zai,
             r#"{"success":true,"data":{"limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5}]}}"#,
             now(),
         )
@@ -619,7 +708,7 @@ mod tests {
             {"type":"CREDIT_LIMIT","unit":3,"number":18,"percentage":5},
             {"type":"TOKENS_LIMIT","percentage":7}
         ]}}"#;
-        let parsed = parse_quota(body, now()).unwrap();
+        let parsed = parse_quota(Provider::Zai, body, now()).unwrap();
         let ids: Vec<&str> = parsed.windows.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(ids, ["window-3", "window-2", "quota", "tools-1"]);
         let labels: Vec<&str> = parsed.windows.iter().map(|w| w.label.as_str()).collect();
@@ -660,15 +749,111 @@ mod tests {
     }
 
     #[test]
-    fn unauthorized_names_the_env_var() {
-        let http = MockHttp::with(401, r#"{"success":false,"code":401,"msg":"invalid key"}"#);
+    fn error_statuses_use_the_envelope_when_it_explains_the_failure() {
+        // The real no-plan answer on an error status: the hint survives.
+        let http = MockHttp::with(403, &fixture("zai_no_plan.json"));
         let adapter = Zai::with_http(Site::China, "k", CHINA_BASE_URL, Box::new(http));
+        let err = adapter.usage().unwrap_err();
+        assert!(matches!(err, Error::Protocol { .. }), "{err}");
+        assert!(
+            err.to_string().starts_with("zai-cn: ")
+                && err.to_string().contains("no GLM Coding Plan"),
+            "{err}"
+        );
+
+        // A 500 with a non-JSON body: the status error, with the body snippet.
+        let http = MockHttp::with(500, "<html>upstream</html>");
+        let adapter = Zai::with_http(
+            Site::International,
+            "k",
+            INTERNATIONAL_BASE_URL,
+            Box::new(http),
+        );
+        let err = adapter.usage().unwrap_err();
+        match err {
+            Error::Http { status, body, .. } => {
+                assert_eq!((status, body.as_str()), (500, "<html>upstream</html>"))
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // 401 with an envelope saying the key is bad: the env-var hint wins over "code 401".
+        let http = MockHttp::with(401, r#"{"success":false,"code":401,"msg":"invalid key"}"#);
+        let adapter = Zai::with_http(
+            Site::International,
+            "k",
+            INTERNATIONAL_BASE_URL,
+            Box::new(http),
+        );
         let err = adapter.usage().unwrap_err();
         assert!(
             matches!(err, Error::Unauthorized { status: 401, .. }),
             "{err}"
         );
-        assert!(err.to_string().contains("ZAI_CN_API_KEY"), "{err}");
+        assert!(err.to_string().contains("ZAI_API_KEY"), "{err}");
+
+        // 429 with an envelope: the envelope message (more precise than the status).
+        let http = MockHttp::with(
+            429,
+            r#"{"success":false,"code":429,"msg":"too many requests"}"#,
+        );
+        let adapter = Zai::with_http(
+            Site::International,
+            "k",
+            INTERNATIONAL_BASE_URL,
+            Box::new(http),
+        );
+        let err = adapter.usage().unwrap_err();
+        assert!(err.to_string().contains("too many requests"), "{err}");
+
+        // 200 with garbage: a protocol error, never a success.
+        let http = MockHttp::ok("not json");
+        let adapter = Zai::with_http(
+            Site::International,
+            "k",
+            INTERNATIONAL_BASE_URL,
+            Box::new(http),
+        );
+        assert!(adapter
+            .usage()
+            .unwrap_err()
+            .to_string()
+            .contains("cannot parse quota JSON"));
         assert!(adapter.plan().is_none());
+    }
+
+    #[test]
+    fn seconds_and_millisecond_stamps_both_parse() {
+        let secs = "1781448954".to_string();
+        let millis = "1781448954156".to_string();
+        assert_eq!(
+            parse_reset(Some(&serde_json::json!(secs)), "zai").unwrap(),
+            Some(ts(1781448954))
+        );
+        assert_eq!(
+            parse_reset(Some(&serde_json::json!(millis)), "zai").unwrap(),
+            Some(ms(1781448954156))
+        );
+        assert_eq!(
+            parse_reset(Some(&serde_json::json!(1781448954i64)), "zai").unwrap(),
+            Some(ts(1781448954))
+        );
+    }
+
+    #[test]
+    fn the_same_pool_in_two_encodings_is_one_window_preferring_counters() {
+        let body = r#"{"code":200,"success":true,"data":{"limits":[
+            {"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":22,"nextResetTime":1781448954156},
+            {"type":"CREDIT_LIMIT","unit":5,"number":300,"usage":2000,"currentValue":440,"remaining":1560,"percentage":22,"nextResetTime":1781448954156}
+        ]}}"#;
+        let parsed = parse_quota(Provider::Zai, body, now()).unwrap();
+        assert_eq!(parsed.windows.len(), 1, "one 5-hour window");
+        assert_eq!(parsed.windows[0].id, "five-hour");
+        assert_eq!(
+            parsed.windows[0].amount.as_ref().unwrap().used,
+            440.0,
+            "the copy with counters wins"
+        );
+        assert_eq!(parsed.windows[0].used_percent, 22.0);
     }
 }

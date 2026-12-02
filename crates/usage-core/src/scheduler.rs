@@ -9,7 +9,6 @@
 //!     .stop()       // also runs on drop
 //! ```
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -19,37 +18,6 @@ use crate::error::{Error, Result};
 use crate::model::Usage;
 use crate::provider::Provider;
 use crate::providers::Job;
-
-/// Last reading per provider id.
-#[derive(Debug, Default)]
-pub struct Readings {
-    latest: HashMap<String, Usage>,
-}
-
-impl Readings {
-    pub fn new() -> Readings {
-        Readings::default()
-    }
-
-    /// Stores a reading. A failed refresh (`error` set) keeps the previous
-    /// windows, `fetched_at` and plan so the UI can show them as stale.
-    pub fn apply(&mut self, usage: Usage) {
-        let merged = merge(self.latest.get(usage.provider_id()), usage);
-        self.latest.insert(merged.provider_id().to_string(), merged);
-    }
-
-    pub fn get(&self, provider_id: &str) -> Option<&Usage> {
-        self.latest.get(provider_id)
-    }
-
-    pub fn len(&self) -> usize {
-        self.latest.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.latest.is_empty()
-    }
-}
 
 /// The merge rule shared by the scheduler and the one-shot CLI path.
 pub fn merge(previous: Option<&Usage>, mut next: Usage) -> Usage {
@@ -210,7 +178,12 @@ impl Scheduler {
         self.slots.is_empty()
     }
 
-    /// Signals every thread to exit. Joining happens on drop.
+    /// True once every poll thread has exited (after [`Scheduler::stop`] or drop).
+    pub fn finished(&self) -> bool {
+        self.threads.iter().all(|t| t.is_finished())
+    }
+
+    /// Signals every thread to exit. Threads are not joined (see `Drop`).
     pub fn stop(&self) {
         for slot in &self.slots {
             slot.request_stop();
@@ -219,11 +192,11 @@ impl Scheduler {
 }
 
 impl Drop for Scheduler {
+    /// Signals the threads and returns immediately: Quit must not wait for an
+    /// in-flight request (up to the HTTP timeout). Threads see the flag after
+    /// their current fetch and exit on their own; process exit ends them anyway.
     fn drop(&mut self) {
         self.stop();
-        for thread in self.threads.drain(..) {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -383,30 +356,25 @@ pub mod tests {
     }
 
     #[test]
-    fn readings_cache_by_provider_id() {
-        let mut cache = Readings::new();
-        assert!(cache.is_empty());
-        let good = Usage {
-            windows: vec![QuotaWindow::new("weekly", "Weekly", 10.0, Scope::Shared)],
-            ..Usage::empty(ProviderKind::Zai, Duration::from_secs(60))
-        };
-        cache.apply(good);
-        cache.apply(Usage {
-            error: Some("down".into()),
-            ..Usage::empty(ProviderKind::Zai, Duration::from_secs(60))
-        });
-        assert_eq!(cache.len(), 1);
-        let u = cache.get("zai").unwrap();
-        assert_eq!(u.windows.len(), 1);
-        assert_eq!(u.error.as_deref(), Some("down"));
-    }
-
-    #[test]
-    fn drop_stops_without_hanging() {
+    fn drop_signals_without_joining_and_threads_exit() {
         let calls = Arc::new(AtomicUsize::new(0));
-        let scheduler =
+        let mut scheduler =
             Scheduler::start(vec![job(calls, None, Duration::from_secs(3600))]).unwrap();
-        let done = std::thread::spawn(move || drop(scheduler));
-        assert!(done.join().is_ok(), "drop returns promptly");
+        assert!(scheduler.wait_first_round(Duration::from_secs(2)));
+        assert!(
+            !scheduler.finished(),
+            "the poll thread is parked on its hour-long wait"
+        );
+        let threads = std::mem::take(&mut scheduler.threads);
+        let started = Instant::now();
+        drop(scheduler);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "drop does not join"
+        );
+        assert!(
+            wait_until(Duration::from_secs(2), || threads[0].is_finished()),
+            "thread exits on drop"
+        );
     }
 }

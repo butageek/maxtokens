@@ -14,7 +14,8 @@ use crate::model::Provider;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A plain GET request. The key travels in a header, never in the URL.
-#[derive(Debug, Clone)]
+/// Deliberately not `Debug`: a printed request would show the Bearer token.
+#[derive(Clone)]
 pub struct Request {
     pub url: String,
     /// Extra headers (`Authorization`, `Accept`, …).
@@ -129,19 +130,38 @@ impl Http for UreqHttp {
     }
 }
 
-/// Shared helper for adapters: performs the GET, maps transport errors to the
-/// provider, and turns 401/403 into [`Error::Unauthorized`].
-pub fn get_json(http: &dyn Http, provider: Provider, request: &Request) -> Result<Response> {
-    let response = http.get(request).map_err(|e| with_provider(e, provider))?;
+/// Performs the GET and maps transport errors to the provider. The status is
+/// yours to interpret ([`is_success`], [`status_error`]).
+pub fn send(http: &dyn Http, provider: Provider, request: &Request) -> Result<Response> {
+    http.get(request).map_err(|e| with_provider(e, provider))
+}
+
+pub fn is_success(status: u16) -> bool {
+    (200..=299).contains(&status)
+}
+
+/// The error for a non-2xx [`Response`]: 401/403 become [`Error::Unauthorized`]
+/// (with the env-var hint), anything else [`Error::Http`] with a body snippet.
+pub fn status_error(provider: Provider, request: &Request, response: Response) -> Error {
     match response.status {
-        401 | 403 => Err(Error::unauthorized(provider, response.status)),
-        200..=299 => Ok(response),
-        status => Err(Error::Http {
+        401 | 403 => Error::unauthorized(provider, response.status),
+        status => Error::Http {
             provider: provider.id().to_string(),
             url: request.url.clone(),
             status,
             body: Error::snippet(&response.body),
-        }),
+        },
+    }
+}
+
+/// Shared helper for adapters that do not read anything from error bodies:
+/// [`send`] plus [`status_error`] on non-2xx.
+pub fn get_json(http: &dyn Http, provider: Provider, request: &Request) -> Result<Response> {
+    let response = send(http, provider, request)?;
+    if is_success(response.status) {
+        Ok(response)
+    } else {
+        Err(status_error(provider, request, response))
     }
 }
 
@@ -157,6 +177,7 @@ fn with_provider(error: Error, provider: Provider) -> Error {
 }
 
 /// Test support: a scripted [`Http`] that never touches the network.
+#[cfg(test)]
 pub mod testing {
     use super::*;
     use std::collections::VecDeque;
