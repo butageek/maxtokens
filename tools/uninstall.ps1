@@ -10,9 +10,12 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\uninstall.ps1 -InstallDir D:\Apps\MaxTokens -PurgeData
 #
-# MaxTokens keeps no data files (keys come from the environment variables), so
-# there is nothing to lose; -PurgeData also deletes %APPDATA%\maxtokens should
-# a future version ever keep data there.
+# Only acts on a folder that holds maxtokens.exe: an explicit -InstallDir that
+# does not (a checkout, a shared tools folder) is reported and left alone, and
+# so is "not installed" in the default folder - installed elsewhere? Pass
+# -InstallDir. MaxTokens keeps no data files (keys come from the environment
+# variables), so there is nothing to lose; -PurgeData also deletes
+# %APPDATA%\maxtokens should a future version ever keep data there.
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
@@ -31,11 +34,8 @@ $ErrorActionPreference = 'Stop'
 # Long-form paths: profiles with dots in the name can get an 8.3 short-form
 # LOCALAPPDATA, which trips Remove-Item in Windows PowerShell 5.1.
 $DefaultInstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MaxTokens'
-if ($InstallDir -eq '') {
-    $InstallDir = $DefaultInstallDir
-}
-elseif (-not (Test-Path -LiteralPath $InstallDir) -and (Test-Path -LiteralPath $DefaultInstallDir)) {
-    # The default may have been given in short form.
+$InstallDirSupplied = $InstallDir -ne ''
+if (-not $InstallDirSupplied) {
     $InstallDir = $DefaultInstallDir
 }
 
@@ -100,45 +100,45 @@ function Set-UserPath([string]$value, [string]$kind) {
         $key.SetValue('Path', $value, $vk)
     }
     finally { $key.Close() }
-    if (-not ('MaxTokens.NativeMethods' -as [type])) {
-        Add-Type -Namespace MaxTokens -Name NativeMethods -MemberDefinition @'
+    # Tell Explorer (and so every new terminal) the environment changed, the
+    # way SetEnvironmentVariable would have. Cosmetic on top of the registry
+    # write: a failure (Add-Type without a compiler, on Server Core) is a
+    # warning, not an abort.
+    try {
+        if (-not ('MaxTokens.NativeMethods' -as [type])) {
+            Add-Type -Namespace MaxTokens -Name NativeMethods -MemberDefinition @'
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
 '@
+        }
+        $result = [UIntPtr]::Zero
+        [void][MaxTokens.NativeMethods]::SendMessageTimeout([IntPtr]0xFFFF, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
     }
-    $result = [UIntPtr]::Zero
-    [void][MaxTokens.NativeMethods]::SendMessageTimeout([IntPtr]0xFFFF, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
-}
-
-$targetExe = Join-Path $InstallDir 'maxtokens.exe'
-Stop-MaxTokens -ExePath $targetExe
-
-# ------------------------------------------------------------ shortcut ----
-Write-Step 'Removing the Start Menu shortcut'
-$shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MaxTokens.lnk'
-if (Test-Path -LiteralPath $shortcutPath) {
-    try { Remove-Item -LiteralPath $shortcutPath -Force } catch { Write-Warning "could not remove the Start Menu shortcut: $_" }
-}
-
-# ------------------------------------------------------------ PATH entry ---
-$trimmedDir = $InstallDir.TrimEnd('\')
-$userPath = Get-UserPath
-$entries = @($userPath.Value -split ';')
-$isEntry = { param($e) [string]::Equals($e.TrimEnd('\'), $trimmedDir, [StringComparison]::OrdinalIgnoreCase) }
-if (@($entries | Where-Object { $_ -ne '' -and (& $isEntry $_) }).Count -gt 0) {
-    Write-Step 'Removing the PATH entry'
-    $kept = @($entries | Where-Object { $_ -ne '' -and -not (& $isEntry $_) })
-    Set-UserPath ($kept -join ';') $userPath.Kind
-}
-
-# ----------------------------------------------------------- install dir ---
-Write-Step "Removing $InstallDir"
-foreach ($name in @('maxtokens.exe', 'LICENSE', 'README.md', 'update.log')) {
-    $path = Join-Path $InstallDir $name
-    if (Test-Path -LiteralPath $path) {
-        try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }
+    catch {
+        Write-Warning "could not broadcast the PATH change; new terminals see it after the next sign-in ($_)."
     }
 }
+
+function Remove-StartMenuShortcut {
+    Write-Step 'Removing the Start Menu shortcut'
+    $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) 'MaxTokens.lnk'
+    if (Test-Path -LiteralPath $shortcutPath) {
+        try { Remove-Item -LiteralPath $shortcutPath -Force } catch { Write-Warning "could not remove the Start Menu shortcut: $_" }
+    }
+}
+
+function Remove-PathEntry([string]$dir) {
+    $trimmedDir = $dir.TrimEnd('\')
+    $userPath = Get-UserPath
+    $entries = @($userPath.Value -split ';')
+    $isEntry = { param($e) [string]::Equals($e.TrimEnd('\'), $trimmedDir, [StringComparison]::OrdinalIgnoreCase) }
+    if (@($entries | Where-Object { $_ -ne '' -and (& $isEntry $_) }).Count -gt 0) {
+        Write-Step 'Removing the PATH entry'
+        $kept = @($entries | Where-Object { $_ -ne '' -and -not (& $isEntry $_) })
+        Set-UserPath ($kept -join ';') $userPath.Kind
+    }
+}
+
 # The folder itself only once nothing else is in it: a custom -InstallDir may
 # be shared, and a non-recursive Remove-Item on a full folder would prompt.
 function Remove-IfEmpty([string]$dir) {
@@ -150,19 +150,42 @@ function Remove-IfEmpty([string]$dir) {
         Write-Note "left $dir in place (not empty)"
     }
 }
-Remove-IfEmpty $InstallDir
 
-# A custom -InstallDir still leaves update.log in the default folder.
-if ($DefaultInstallDir -ne $InstallDir) {
-    $log = Join-Path $DefaultInstallDir 'update.log'
-    if (Test-Path -LiteralPath $log) {
-        Write-Step "Removing $log"
-        try { Remove-Item -LiteralPath $log -Force } catch { }
+function Remove-InstallFiles([string]$dir) {
+    Write-Step "Removing $dir"
+    foreach ($name in @('maxtokens.exe', 'LICENSE', 'README.md', 'update.log', 'maxtokens.exe.new')) {
+        $path = Join-Path $dir $name
+        if (Test-Path -LiteralPath $path) {
+            try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }
+        }
     }
-    Remove-IfEmpty $DefaultInstallDir
+    Remove-IfEmpty $dir
 }
 
-# ---------------------------------------------------------------- data ----
+# --------------------------------------------------------------- main ------
+$targetExe = Join-Path $InstallDir 'maxtokens.exe'
+if (-not (Test-Path -LiteralPath $targetExe)) {
+    $hint = if ($InstallDirSupplied) { ' Pass the folder MaxTokens was installed to.' } else { ' Installed elsewhere? Pass -InstallDir <folder>.' }
+    Write-Host "No MaxTokens in $InstallDir - nothing to uninstall.$hint" -ForegroundColor Yellow
+}
+else {
+    Stop-MaxTokens -ExePath $targetExe
+    Remove-StartMenuShortcut
+    Remove-PathEntry $InstallDir
+    Remove-InstallFiles $InstallDir
+    # A custom -InstallDir still leaves update.log (the in-app updater's
+    # transcript) in the default folder.
+    if ($DefaultInstallDir -ne $InstallDir) {
+        $log = Join-Path $DefaultInstallDir 'update.log'
+        if (Test-Path -LiteralPath $log) {
+            Write-Step "Removing $log"
+            try { Remove-Item -LiteralPath $log -Force } catch { }
+        }
+        Remove-IfEmpty $DefaultInstallDir
+    }
+    Write-Host 'MaxTokens uninstalled.' -ForegroundColor Green
+}
+
 if ($PurgeData) {
     $dataDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'maxtokens'
     if (Test-Path -LiteralPath $dataDir) {
@@ -170,5 +193,3 @@ if ($PurgeData) {
         try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch { Write-Warning "could not remove ${dataDir}: $_" }
     }
 }
-
-Write-Host 'MaxTokens uninstalled.' -ForegroundColor Green
