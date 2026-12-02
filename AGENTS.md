@@ -9,15 +9,22 @@ direct to `main`, no PRs. Keep it an MVP.
 
 A system-tray app (Rust, Tauri 2) showing how much of each AI coding-plan
 quota is left and when it resets — OpenCode Go and z.ai GLM Coding Plan
-(`api.z.ai` / `open.bigmodel.cn`) at launch — plus a CLI (`maxtokens --json`)
+(`api.z.ai` / `open.bigmodel.cn`) at launch — plus a CLI (`maxtokens-cli --json`)
 with the same data. Windows first; macOS/Linux later.
 
 | Layer | Where | Rule |
 |---|---|---|
-| Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `scheduler.rs`, `config.rs`, `secrets.rs`. |
-| CLI | `crates/usage-cli/` | Binary `maxtokens`: `--json`, `--watch`, `--provider`, `--config`, `login`/`logout`/`providers`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (config + keys → scheduler, tooltip/menu text; no Tauri types) and `app.rs` (tray, hidden panel toggled by click, UI thread). |
+| Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `scheduler.rs` (one thread per provider, last good reading kept). |
+| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (env keys → scheduler, tooltip/menu text; no Tauri types) and `app.rs` (tray, hidden panel toggled by click, UI thread). |
 | UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom` only. Reads `window.__MAXTOKENS__` (injected by the app) or a mock. `npm run build` → `ui/dist`. |
+
+## Keys
+
+Environment variables only — no config file, no credential store:
+`OPENCODE_GO_API_KEY` (opencode.go), `ZAI_API_KEY` (api.z.ai; `ZAI_API_BASE`
+overrides the host), `ZAI_CN_API_KEY` (open.bigmodel.cn). A provider is queried
+when its variable is set. Windows: `setx ZAI_API_KEY <key>` then a new terminal.
 
 ## Environment
 
@@ -40,7 +47,7 @@ cargo fmt --all && cargo clippy --workspace --exclude maxtokens --all-targets --
 cargo test --workspace --exclude maxtokens
 cd ui && npm ci && npm test && npm run build && cd ..
 cargo clippy --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings
-cargo run -p usage-cli -- --help
+cargo run -p usage-cli -- --json                   # maxtokens-cli, reads the *_API_KEY variables
 npm ci && cd ui && npm ci && cd .. && npm run app:dev      # tray app (Windows)
 ```
 
@@ -69,7 +76,7 @@ change; `ui/src/data/source.ts` listens and falls back to demo data, so
 When a provider changes its API: write the new shape as a **synthetic**
 fixture first, make the parser test fail, then fix the parser. Fixtures are
 hand-written — no captured responses, no account ids. Nothing in `cargo test`
-opens a socket (mock transport); the keyring round-trip test is `#[ignore]`d.
+opens a socket (mock transport) or reads a key variable.
 
 ## Hygiene (public repo — owner's rule)
 
@@ -79,7 +86,7 @@ opens a socket (mock transport); the keyring round-trip test is `#[ignore]`d.
 - Commit with the repo-local identity only (`git config user.email` is the
   `noreply` address; never touch global git config).
 - Code adapted from other MIT projects carries a one-line attribution comment.
-- Secrets go through the OS credential store (`keyring`), never plain files.
+- Keys live in environment variables only; never in files, args or logs.
 
 ## Release
 
