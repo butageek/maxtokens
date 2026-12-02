@@ -1,16 +1,16 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
-//! menu, a hidden panel window that toggles from the tray, and a thread that
-//! pushes new readings into the page.
+//! menu, a hidden panel window that toggles from the tray, a thread that
+//! pushes new readings into the page, and the in-app updater's wiring
+//! (checks and installs run off the UI thread; the menu follows
+//! [`update::State`]).
 //!
 //! Rust → UI bridge: the page exposes `window.__MAXTOKENS__` (a `Usage[]`);
 //! after every change we assign it and dispatch `maxtokens:usage` on
 //! `window`. The UI falls back to demo data when nothing was injected, so it
 //! also runs under plain `vite dev`. No `@tauri-apps/api` needed.
 //!
-//! Later: autostart (`tauri-plugin-autostart`) and the updater
-//! (`tauri-plugin-updater`) — their config goes under `plugins` in
-//! `tauri.conf.json`; positioning the panel next to the tray icon
-//! (`TrayIcon::rect`); notifications when a window hits its limit.
+//! Later: autostart (`tauri-plugin-autostart`), positioning the panel next to
+//! the tray icon (`TrayIcon::rect`), notifications when a window hits its limit.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,9 +18,11 @@ use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_plugin_opener::OpenerExt;
 use usage_core::model::Usage;
 
 use crate::host::{menu_lines, Host, UI_TICK};
+use crate::update::{self, State, Updater};
 
 const PANEL: &str = "panel";
 /// Embedded from `assets/` (see `tools/gen_icon.py`).
@@ -29,6 +31,7 @@ const FIRST_ROUND_TIMEOUT: Duration = Duration::from_secs(25);
 
 struct Shell {
     host: Arc<Host>,
+    updates: Arc<Updater>,
     tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
     /// The readings last pushed to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
@@ -47,9 +50,24 @@ type Rtauri = tauri::Wry;
 
 pub fn run() {
     let host = Arc::new(Host::start());
-    tauri::Builder::default()
+    let updates = Arc::new(Updater::default());
+    #[cfg_attr(debug_assertions, allow(unused_mut))]
+    let mut builder = tauri::Builder::default();
+    // Release builds only (the installed app): a second launch reaches the
+    // running instance — Start menu → show the panel, `--quit` → quit, which
+    // is how tools/install.ps1 closes MaxTokens cleanly. Debug builds skip it
+    // so a running installed MaxTokens never swallows `npm run app:dev`.
+    #[cfg(not(debug_assertions))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            second_launch(app, &args);
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_opener::init())
         .manage(Shell {
             host,
+            updates,
             tray: Mutex::new(None),
             pushed: Mutex::new(None),
             hidden_at: Mutex::new(None),
@@ -57,12 +75,14 @@ pub fn run() {
         .setup(|app| {
             let shell = app.state::<Shell>();
             let host = Arc::clone(&shell.host);
+            let updates = Arc::clone(&shell.updates);
 
             let icon = tauri::image::Image::from_bytes(TRAY_ICON)?;
             let menu = build_menu(
                 app.handle(),
                 &host.readings(),
                 host.startup_error.as_deref(),
+                &updates.state(),
             )?;
             let tray = TrayIconBuilder::with_id("main")
                 .icon(icon)
@@ -72,6 +92,20 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "toggle" => toggle_panel(app),
                     "refresh" => refresh(app),
+                    "check-updates" => {
+                        update::check_in_background(&app.state::<Shell>().updates);
+                    }
+                    "install-update" => {
+                        let updates = Arc::clone(&app.state::<Shell>().updates);
+                        if let Err(e) = update::install_in_background(&updates) {
+                            eprintln!("maxtokens: cannot install the update: {e}");
+                        }
+                    }
+                    "releases-page" => {
+                        if let Err(e) = app.opener().open_url(update::RELEASES_URL, None::<&str>) {
+                            eprintln!("maxtokens: cannot open the releases page: {e}");
+                        }
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -97,7 +131,17 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("maxtokens-ui".into())
-                .spawn(move || ui_loop(handle, host))?;
+                .spawn(move || ui_loop(handle, host, updates))?;
+
+            if update::CHECK_UPDATES {
+                let updates = Arc::clone(&app.state::<Shell>().updates);
+                std::thread::Builder::new()
+                    .name("maxtokens-update-startup".into())
+                    .spawn(move || {
+                        std::thread::sleep(update::STARTUP_DELAY);
+                        update::check_in_background(&updates);
+                    })?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -131,9 +175,13 @@ fn build_menu(
     app: &AppHandle<Rtauri>,
     readings: &[Usage],
     startup_error: Option<&str>,
+    update: &State,
 ) -> tauri::Result<tauri::menu::Menu<Rtauri>> {
     let mut menu = MenuBuilder::new(app);
-    for (index, line) in menu_lines(readings, startup_error).into_iter().enumerate() {
+    for (index, line) in menu_lines(readings, startup_error, update)
+        .into_iter()
+        .enumerate()
+    {
         if line.text == "─" {
             menu = menu.separator();
         } else if line.id.is_empty() {
@@ -176,33 +224,61 @@ fn toggle_panel(app: &AppHandle<Rtauri>) {
     }
 }
 
+/// A second launch of a release build (single-instance plugin): the new
+/// process hands its arguments to us and exits. `--quit` is the installer's
+/// and uninstaller's clean stop — the tray's own Quit, icon removed; anything
+/// else (Start menu, a second click on the exe) shows the panel.
+#[cfg(not(debug_assertions))]
+fn second_launch(app: &AppHandle<Rtauri>, args: &[String]) {
+    if args.iter().any(|arg| arg == "--quit") {
+        app.exit(0);
+    } else {
+        toggle_panel(app);
+    }
+}
+
 fn refresh(app: &AppHandle<Rtauri>) {
     let shell = app.state::<Shell>();
     shell.host.refresh();
     push_readings(app, true);
 }
 
-/// Watches the scheduler and pushes changed readings to the page and the tray.
-fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>) {
+/// Watches the scheduler and the updater; pushes changed readings to the page
+/// and rebuilds the tray menu when either moved.
+fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {
     // Wait (briefly) for the first round so the first paint has real data.
     host.wait_first_round(FIRST_ROUND_TIMEOUT);
+    // `None` forces one rebuild: the startup check may have landed while we
+    // waited, and with no provider keys the readings never change again.
+    let mut menu_revision = None;
     loop {
         let changed = push_readings(&app, false);
-        if changed {
-            let shell = app.state::<Shell>();
-            let readings = host.readings();
-            let tray = shell.tray.lock().unwrap();
-            if let Some(tray) = tray.as_ref() {
-                let _ = tray.set_tooltip(Some(host_tooltip(&host)));
-                match build_menu(&app, &readings, host.startup_error.as_deref()) {
-                    Ok(menu) => {
-                        let _ = tray.set_menu(Some(menu));
-                    }
-                    Err(e) => eprintln!("maxtokens: rebuilding the tray menu failed: {e}"),
-                }
-            }
+        let revision = updates.revision();
+        if changed || menu_revision != Some(revision) {
+            menu_revision = Some(revision);
+            rebuild_menu(&app, &host, &updates);
         }
         std::thread::sleep(UI_TICK);
+    }
+}
+
+fn rebuild_menu(app: &AppHandle<Rtauri>, host: &Host, updates: &Updater) {
+    let shell = app.state::<Shell>();
+    let tray = shell.tray.lock().unwrap();
+    let Some(tray) = tray.as_ref() else {
+        return;
+    };
+    let _ = tray.set_tooltip(Some(host_tooltip(host)));
+    match build_menu(
+        app,
+        &host.readings(),
+        host.startup_error.as_deref(),
+        &updates.state(),
+    ) {
+        Ok(menu) => {
+            let _ = tray.set_menu(Some(menu));
+        }
+        Err(e) => eprintln!("maxtokens: rebuilding the tray menu failed: {e}"),
     }
 }
 

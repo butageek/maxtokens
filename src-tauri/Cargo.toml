@@ -23,11 +23,15 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 usage-core.workspace = true
 serde_json.workspace = true
+# Timestamps for update.log's header (already in the graph via usage-core).
+chrono.workspace = true
 # tray-icon: system tray; image-png: decode the embedded PNG tray icon.
 # On Linux this pulls webkit2gtk, so the Linux gates skip this crate
 # (`--exclude maxtokens`) and it is checked via the windows-gnu target
 # instead — see AGENTS.md.
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-
-[dev-dependencies]
-chrono.workspace = true
+# Release builds only: a second launch (Start menu, `maxtokens.exe --quit`)
+# reaches the running instance instead of starting another tray icon.
+tauri-plugin-single-instance = "2"
+# "Releases page" opens the default browser.
+tauri-plugin-opener = "2"

@@ -165,6 +165,28 @@ pub fn get_json(http: &dyn Http, provider: Provider, request: &Request) -> Resul
     }
 }
 
+/// Plain GET for something that is not a provider quota call (the tray app's
+/// update check): the body of a 2xx answer, or an error naming the URL and
+/// the status. Same agent and `User-Agent: maxtokens/<version>` as the rest.
+pub fn get_text(http: &dyn Http, url: &str, accept: &str) -> Result<String> {
+    let request = Request::get(url).header("Accept", accept);
+    let response = http.get(&request).map_err(|e| match e {
+        Error::Transport { message, .. } => {
+            Error::Other(format!("request to {url} failed: {message}"))
+        }
+        other => other,
+    })?;
+    if is_success(response.status) {
+        Ok(response.body)
+    } else {
+        Err(Error::Other(format!(
+            "HTTP {} from {url}: {}",
+            response.status,
+            Error::snippet(&response.body)
+        )))
+    }
+}
+
 fn with_provider(error: Error, provider: Provider) -> Error {
     match error {
         Error::Transport { url, message, .. } => Error::Transport {
@@ -290,5 +312,45 @@ mod tests {
         assert_eq!(seen[0].url, "https://example.invalid/");
         assert_eq!(seen[0].headers[0].0, "Accept");
         assert!(http.get(&req).is_err(), "nothing queued");
+    }
+
+    #[test]
+    fn get_text_returns_the_body_or_names_the_status() {
+        let url = "https://example.invalid/latest";
+        let http = MockHttp::with(200, r#"{"tag_name":"v0.1.1"}"#);
+        let body = get_text(&http, url, "application/vnd.github+json").unwrap();
+        assert_eq!(body, r#"{"tag_name":"v0.1.1"}"#);
+        assert_eq!(
+            http.seen()[0].headers[0],
+            ("Accept", "application/vnd.github+json".to_string())
+        );
+
+        let http = MockHttp::with(403, r#"{"message":"rate limit"}"#);
+        let err = get_text(&http, url, "*/*").unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "HTTP 403 from https://example.invalid/latest: {\"message\":\"rate limit\"}"
+        );
+    }
+
+    struct Offline;
+    impl Http for Offline {
+        fn get(&self, _request: &Request) -> Result<Response> {
+            Err(Error::Transport {
+                provider: String::new(),
+                url: "https://example.invalid/latest".into(),
+                message: "timed out".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn get_text_transport_errors_read_as_sentences() {
+        let err = get_text(&Offline, "https://example.invalid/latest", "*/*").unwrap_err();
+        // No leading ": " from the empty provider field.
+        assert_eq!(
+            err.to_string(),
+            "request to https://example.invalid/latest failed: timed out"
+        );
     }
 }

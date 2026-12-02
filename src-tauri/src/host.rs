@@ -11,6 +11,8 @@ use usage_core::providers::build_jobs;
 use usage_core::scheduler::Scheduler;
 use usage_core::Result;
 
+use crate::update::{self, State};
+
 /// How often the shell looks for new readings to push to the panel/tray.
 pub const UI_TICK: Duration = Duration::from_secs(1);
 
@@ -105,8 +107,13 @@ fn short_name(u: &Usage) -> &str {
     }
 }
 
-/// Menu: actions, then one summary line per provider (plus its error), then quit.
-pub fn menu_lines(readings: &[Usage], startup_error: Option<&str>) -> Vec<MenuLine> {
+/// Menu: actions, then updates (check / install / releases page + status),
+/// then one summary line per provider (plus its error), then quit.
+pub fn menu_lines(
+    readings: &[Usage],
+    startup_error: Option<&str>,
+    update: &State,
+) -> Vec<MenuLine> {
     let mut lines = vec![
         MenuLine {
             id: "toggle",
@@ -124,6 +131,12 @@ pub fn menu_lines(readings: &[Usage], startup_error: Option<&str>) -> Vec<MenuLi
             enabled: false,
         },
     ];
+    lines.extend(update_lines(update));
+    lines.push(MenuLine {
+        id: "",
+        text: "─".into(),
+        enabled: false,
+    });
     if let Some(e) = startup_error {
         lines.push(MenuLine {
             id: "",
@@ -190,6 +203,37 @@ pub fn menu_lines(readings: &[Usage], startup_error: Option<&str>) -> Vec<MenuLi
     lines
 }
 
+/// "Check for updates" (always), "Install update vX" (when one is pending),
+/// a disabled status line when there is something to say, "Releases page".
+fn update_lines(update: &State) -> Vec<MenuLine> {
+    let busy = matches!(update, State::Checking | State::Installing(_));
+    let mut lines = vec![MenuLine {
+        id: "check-updates",
+        text: "Check for updates…".into(),
+        enabled: !busy,
+    }];
+    if let Some((text, enabled)) = update::install_item(update) {
+        lines.push(MenuLine {
+            id: "install-update",
+            text,
+            enabled,
+        });
+    }
+    if let Some(status) = update::status_line(update) {
+        lines.push(MenuLine {
+            id: "",
+            text: truncate(format!("   {status}")),
+            enabled: false,
+        });
+    }
+    lines.push(MenuLine {
+        id: "releases-page",
+        text: "Releases page".into(),
+        enabled: true,
+    });
+    lines
+}
+
 /// Windows truncates tooltips at 127 characters; cut earlier on a boundary.
 fn truncate(s: String) -> String {
     const MAX: usize = 120;
@@ -247,22 +291,74 @@ mod tests {
             "opencode-go: no API key set. Set the OPENCODE_GO_API_KEY environment variable".into(),
         );
         readings.push(go);
-        let lines = menu_lines(&readings, None);
+        let lines = menu_lines(&readings, None, &State::Unknown);
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts[0], "Open MaxTokens");
         assert_eq!(lines[0].id, "toggle");
         assert_eq!(texts[1], "Refresh now");
-        assert_eq!(texts[3], "z.ai GLM Coding Plan (Pro)");
-        assert_eq!(texts[4], "   5-hour 78% left");
-        assert_eq!(texts[5], "OpenCode Go — no reading");
-        assert!(texts[6].contains("OPENCODE_GO_API_KEY"), "{}", texts[6]);
+        assert_eq!(texts[2], "─");
+        assert_eq!(texts[3], "Check for updates…");
+        assert_eq!(lines[3].id, "check-updates");
+        assert_eq!(texts[4], "Releases page");
+        assert_eq!(lines[4].id, "releases-page");
+        assert_eq!(texts[5], "─");
+        assert_eq!(texts[6], "z.ai GLM Coding Plan (Pro)");
+        assert_eq!(texts[7], "   5-hour 78% left");
+        assert_eq!(texts[8], "OpenCode Go — no reading");
+        assert!(texts[9].contains("OPENCODE_GO_API_KEY"), "{}", texts[9]);
         assert_eq!(lines.last().unwrap().id, "quit");
         assert!(lines.last().unwrap().enabled);
 
-        let empty = menu_lines(&[], None);
+        let empty = menu_lines(&[], None, &State::Unknown);
         assert!(empty
             .iter()
             .any(|l| l.text.contains("No provider keys set")));
+    }
+
+    #[test]
+    fn menu_update_group_follows_the_updater_state() {
+        let group = |state: &State| {
+            menu_lines(&[], None, state)
+                .iter()
+                .skip_while(|l| l.id != "check-updates")
+                .take_while(|l| !l.id.is_empty() || l.text != "─")
+                .map(|l| (l.id, l.text.clone(), l.enabled))
+                .collect::<Vec<_>>()
+        };
+        let unknown = group(&State::Unknown);
+        assert_eq!(
+            unknown,
+            vec![
+                ("check-updates", "Check for updates…".into(), true),
+                ("releases-page", "Releases page".into(), true),
+            ]
+        );
+        let available = group(&State::Available("0.1.1".into()));
+        assert_eq!(
+            available,
+            vec![
+                ("check-updates", "Check for updates…".into(), true),
+                ("install-update", "Install update v0.1.1".into(), true),
+                (
+                    "",
+                    format!("   v0.1.1 available (running v{})", update::CURRENT),
+                    false
+                ),
+                ("releases-page", "Releases page".into(), true),
+            ]
+        );
+        assert!(!group(&State::Checking)[0].2, "no re-check while checking");
+        let installing = group(&State::Installing("0.1.1".into()));
+        assert!(
+            !installing[0].2 && !installing[1].2,
+            "nothing to click while installing"
+        );
+        assert_eq!(installing[1].1, "Installing v0.1.1…");
+        let failed = group(&State::InstallFailed("0.1.1".into()));
+        assert_eq!(failed[1].1, "Install update v0.1.1");
+        assert!(failed[1].2, "the item stays and can be retried");
+        assert!(failed[2].1.contains("update.log"), "{}", failed[2].1);
+        assert!(failed[0].2, "and a fresh check is possible");
     }
 
     #[test]
