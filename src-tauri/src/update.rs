@@ -18,7 +18,7 @@
 //! can be is pure and unit-tested: the version compare, the tag parsing, the
 //! menu strings and the installer command.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -194,40 +194,78 @@ pub fn install_in_background(updater: &Arc<Updater>) -> Result<(), String> {
         State::Installing(_) => return Err("an update is already being installed".into()),
         _ => return Err("no update is available".into()),
     };
-    let (log, mut child) = spawn_installer(&version)?;
     updater.set(State::Installing(version.clone()));
-    let thread_updater = Arc::clone(updater);
     let waited_version = version.clone();
+    let (log, mut child) = match spawn_installer(&version) {
+        Ok(spawned) => spawned,
+        Err(e) => return install_failed(updater, &version, &update_log_path(), e),
+    };
+    let thread_updater = Arc::clone(updater);
+    let thread_log = log.clone();
     let waited = std::thread::Builder::new()
         .name("maxtokens-update-install".into())
         .spawn(move || {
             let status = child.wait();
             eprintln!(
                 "maxtokens: update installer exited early ({status:?}) — see {}",
-                log.display()
+                thread_log.display()
             );
             // Still alive: the installer never reached its replace step.
             thread_updater.set(State::InstallFailed(waited_version));
         });
     if let Err(e) = waited {
-        // Nobody is watching the installer: offer the item again.
-        updater.set(State::Available(version));
-        return Err(format!("cannot wait for the update installer: {e}"));
+        return install_failed(
+            updater,
+            &version,
+            &log,
+            format!("cannot wait for the update installer: {e}"),
+        );
     }
     Ok(())
+}
+
+/// An install attempt that did not get off the ground (the installer could
+/// not be spawned, nobody could wait for it): the reason goes into
+/// `update.log` — the tray's status line points there — and the state says the
+/// install did not complete, so the click is answered in the menu instead of
+/// only on stderr.
+fn install_failed(
+    updater: &Updater,
+    version: &str,
+    log: &Path,
+    reason: String,
+) -> Result<(), String> {
+    eprintln!("maxtokens: {reason} — see {}", log.display());
+    if let Some(parent) = log.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        use std::io::Write;
+        let _ = writeln!(
+            out,
+            "=== MaxTokens {CURRENT}: update to v{version} did not start — {reason} ==="
+        );
+    }
+    updater.set(State::InstallFailed(version.to_string()));
+    Err(reason)
 }
 
 /// The PowerShell handed to `-Command`: download the official installer to a
 /// unique temp file and run it as a file, removing the file afterwards.
 /// Download-then-run-as-file rather than the README's `irm … | iex`, because
 /// `iex` cannot run a script with a `param()` block under Windows PowerShell
-/// 5.1 — the fallback when `pwsh` is missing.
+/// 5.1 — the fallback when `pwsh` is missing. `-UseBasicParsing` keeps that
+/// 5.1 fallback away from its Internet Explorer DOM parser (Server Core).
 pub fn installer_script() -> String {
     [
         "$ErrorActionPreference = 'Stop'",
         "$p = Join-Path (Resolve-Path -LiteralPath $env:TEMP).Path ('maxtokens-install-' + [guid]::NewGuid().ToString('N') + '.ps1')",
         &format!(
-            "try {{ irm {INSTALLER_URL} -OutFile $p; & $p }} \
+            "try {{ irm {INSTALLER_URL} -UseBasicParsing -OutFile $p; & $p }} \
              finally {{ try {{ Remove-Item -LiteralPath $p -ErrorAction SilentlyContinue }} catch {{ }} }}"
         ),
     ]
@@ -456,6 +494,34 @@ mod tests {
     }
 
     #[test]
+    fn an_install_that_cannot_start_is_reported_in_the_state_and_the_log() {
+        let dir = std::env::temp_dir().join(format!("maxtokens-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("update.log");
+        let u = Updater::default();
+        u.set(State::Available("0.1.1".into()));
+        let err = install_failed(
+            &u,
+            "0.1.1",
+            &log,
+            "cannot start the update installer: boom".into(),
+        )
+        .unwrap_err();
+        assert_eq!(err, "cannot start the update installer: boom");
+        assert_eq!(
+            u.state(),
+            State::InstallFailed("0.1.1".into()),
+            "the click is answered in the menu, not only on stderr"
+        );
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            text.contains("update to v0.1.1 did not start") && text.contains("boom"),
+            "{text}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn menu_items_follow_the_state() {
         assert_eq!(install_item(&State::Unknown), None);
         assert_eq!(install_item(&State::Checking), None);
@@ -504,9 +570,10 @@ mod tests {
     #[test]
     fn installer_command_runs_the_official_installer_as_a_file() {
         let script = installer_script();
-        // Runs as a file: `irm | iex` cannot carry a param() block on PS 5.1.
+        // Runs as a file: `irm | iex` cannot carry a param() block on PS 5.1 —
+        // and that 5.1 fallback needs -UseBasicParsing.
         assert!(script.starts_with("$ErrorActionPreference = 'Stop';"));
-        assert!(script.contains(&format!("irm {INSTALLER_URL} -OutFile $p")));
+        assert!(script.contains(&format!("irm {INSTALLER_URL} -UseBasicParsing -OutFile $p")));
         assert!(script.contains("& $p"));
         assert!(script.contains("finally"));
         assert!(script.contains("Remove-Item -LiteralPath $p"));
