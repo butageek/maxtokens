@@ -1,0 +1,21 @@
+# Rust
+/target/
+**/target/
+**/*.rs.bk
+# Node
+node_modules/
+dist/
+.vite/
+# Tauri
+src-tauri/gen/
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# Local config and secrets — never commit
+*.local
+.env
+.env.*
+# Logs
+*.log
