@@ -1,28 +1,31 @@
-//! `maxtokens` — the command line face of MaxTokens.
+//! `maxtokens-cli` — the command line face of MaxTokens.
 //!
+//! Keys come from the environment (`OPENCODE_GO_API_KEY`, `ZAI_API_KEY`,
+//! `ZAI_CN_API_KEY`); every provider whose variable is set is queried.
 //! Exit codes: `0` every provider answered, `1` at least one provider failed
 //! (the JSON still carries the error), `2` nothing to do or bad input.
 
 mod format;
 mod run;
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, ValueEnum};
 use usage_core::model::Provider;
 
 #[derive(Parser)]
 #[command(
-    name = "maxtokens",
+    name = "maxtokens-cli",
     version,
     about = "See your limits before you hit them — AI coding-plan quotas in one glance.",
     long_about = "See your limits before you hit them.\n\n\
         Reads the quota windows of your AI coding plans (OpenCode Go, z.ai GLM Coding Plan on \
         both sites) from their usage APIs and prints them as a table or JSON.\n\n\
-        API keys live in the OS credential store, never in a file. Set one with:\n\n  \
-        maxtokens login <provider>      # reads the key from stdin\n\n\
-        Providers: opencode-go, zai, zai-cn. Config: <config dir>/maxtokens/config.toml.\n\n\
+        Keys come from environment variables — a provider is queried when its variable is set:\n\n  \
+        OPENCODE_GO_API_KEY   OpenCode Go (opencode.ai)\n  \
+        ZAI_API_KEY           z.ai GLM Coding Plan, api.z.ai (ZAI_API_BASE overrides the host)\n  \
+        ZAI_CN_API_KEY        GLM Coding Plan, open.bigmodel.cn\n\n\
+        Windows: setx ZAI_API_KEY <key> (then open a new terminal).\n\n\
         Exit codes: 0 all providers answered · 1 a provider failed · 2 nothing configured or bad input."
 )]
 struct Cli {
@@ -38,44 +41,19 @@ struct Cli {
     #[arg(short, long, default_value_t = 60, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(5..))]
     interval: u64,
 
-    /// Only query these providers (repeatable); replaces the config file's list
+    /// Only query these providers (repeatable); default: every provider whose key variable is set
     #[arg(short, long = "provider", value_name = "ID", value_enum)]
     providers: Vec<ProviderArg>,
-
-    /// Config file path [default: <config dir>/maxtokens/config.toml]
-    #[arg(short, long, global = true, value_name = "PATH")]
-    config: Option<PathBuf>,
-
-    #[command(subcommand)]
-    command: Option<Command>,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Read the API key for PROVIDER from stdin and store it in the OS credential store
-    Login {
-        /// Provider to log in to
-        #[arg(value_enum)]
-        provider: ProviderArg,
-    },
-    /// Delete the stored API key for PROVIDER
-    Logout {
-        /// Provider to log out of
-        #[arg(value_enum)]
-        provider: ProviderArg,
-    },
-    /// List the known providers and whether a key is stored
-    Providers,
 }
 
 /// clap-facing copy of the provider enum (kebab-case ids on the command line).
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum ProviderArg {
-    /// OpenCode Go (opencode.ai)
+    /// OpenCode Go (opencode.ai) — OPENCODE_GO_API_KEY
     OpencodeGo,
-    /// z.ai GLM Coding Plan, international site (api.z.ai)
+    /// z.ai GLM Coding Plan, international site (api.z.ai) — ZAI_API_KEY
     Zai,
-    /// GLM Coding Plan, China site (open.bigmodel.cn)
+    /// GLM Coding Plan, China site (open.bigmodel.cn) — ZAI_CN_API_KEY
     ZaiCn,
 }
 
@@ -91,19 +69,12 @@ impl From<ProviderArg> for Provider {
 
 fn main() {
     let cli = Cli::parse();
-    let interval = Duration::from_secs(cli.interval);
     let ids: Vec<Provider> = cli.providers.iter().map(|p| (*p).into()).collect();
-    let code = match cli.command {
-        Some(Command::Login { provider }) => run::login(provider.into(), cli.config.as_deref()),
-        Some(Command::Logout { provider }) => run::logout(provider.into(), cli.config.as_deref()),
-        Some(Command::Providers) => run::providers(cli.config.as_deref()),
-        None => run::read(run::ReadOptions {
-            json: cli.json,
-            watch: cli.watch,
-            interval,
-            ids: if ids.is_empty() { None } else { Some(ids) },
-            config: cli.config.as_deref(),
-        }),
-    };
+    let code = run::read(run::ReadOptions {
+        json: cli.json,
+        watch: cli.watch,
+        interval: Duration::from_secs(cli.interval),
+        ids: if ids.is_empty() { None } else { Some(ids) },
+    });
     std::process::exit(code);
 }

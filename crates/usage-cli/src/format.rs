@@ -251,7 +251,8 @@ mod tests {
                 Scope::Shared,
             )],
         );
-        cn.error = Some("no API key stored. Run `maxtokens login zai-cn`".into());
+        cn.error =
+            Some("zai-cn: no API key set. Set the ZAI_CN_API_KEY environment variable".into());
         cn.fetched_at = Some(n - chrono::Duration::seconds(10));
 
         let out = table(&[zai, go, cn], n);
@@ -274,7 +275,10 @@ mod tests {
             "zai-cn       —            —                —             18h window 95%  last good"
         );
         assert_eq!(lines[4], "Errors:");
-        assert!(lines[5].starts_with("  zai-cn: no API key stored"), "{out}");
+        assert!(
+            lines[5].starts_with("  zai-cn: zai-cn: no API key set"),
+            "{out}"
+        );
     }
 
     #[test]
