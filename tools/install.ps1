@@ -15,6 +15,7 @@
 #
 # Where the build comes from, in order:
 #   1. -DownloadUrl          a maxtokens-<version>-win64.zip release asset
+#                            (https only; GITHUB_TOKEN goes to GitHub hosts only)
 #   2. -Version              that release's zip (no API call)
 #   3. the latest release of -Repo: its maxtokens-*-win64.zip asset
 # The zip's SHA-256 is verified against the release's SHA256SUMS.txt
@@ -24,7 +25,8 @@
 #   1. Asks a running MaxTokens to quit (`maxtokens.exe --quit`: the running
 #      instance removes its tray icon and exits), terminates it after a grace
 #      period if it is still there (-Force skips the wait), and replaces
-#      maxtokens.exe in %LOCALAPPDATA%\MaxTokens
+#      maxtokens.exe in %LOCALAPPDATA%\MaxTokens (copied beside it, then
+#      renamed over it - never a half-written exe)
 #   2. Creates the Start Menu shortcut; -AddToPath also adds the install dir
 #      to the user PATH
 #   3. Starts MaxTokens (-NoLaunch to skip)
@@ -80,11 +82,20 @@ function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan 
 function Write-Note([string]$msg) { Write-Host "    $msg" -ForegroundColor DarkGray }
 
 # ------------------------------------------------------------ github -------
-# GitHub wants a User-Agent on API calls; GITHUB_TOKEN (never logged) only
-# lifts the anonymous rate limit, e.g. in CI.
-function Get-GithubHeaders {
+# GitHub wants a User-Agent on API calls. GITHUB_TOKEN (never logged) only
+# lifts the anonymous rate limit, e.g. in CI — and is only ever sent to
+# GitHub: a -DownloadUrl on another host must not see it.
+function Test-GithubHost([string]$Url) {
+    $hostname = ''
+    try { $hostname = ([Uri]$Url).Host } catch { return $false }
+    return ($hostname -eq 'github.com' -or $hostname -eq 'api.github.com' -or $hostname.EndsWith('.github.com'))
+}
+
+function Get-GithubHeaders([string]$Url) {
     $headers = @{ 'User-Agent' = 'maxtokens-installer' }
-    if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "token $env:GITHUB_TOKEN" }
+    if ($env:GITHUB_TOKEN -and (Test-GithubHost $Url)) {
+        $headers['Authorization'] = "token $env:GITHUB_TOKEN"
+    }
     return $headers
 }
 
@@ -92,6 +103,9 @@ function Get-GithubHeaders {
 # SHA256SUMS.txt and the version it spells (empty for -DownloadUrl).
 function Resolve-Release {
     if ($DownloadUrl -ne '') {
+        if ($DownloadUrl -notmatch '^https://') {
+            throw "-DownloadUrl must be an https:// URL (got '$DownloadUrl')."
+        }
         $name = (($DownloadUrl -split '\?')[0].TrimEnd('/') -split '/')[-1]
         if ($name -notmatch '^maxtokens-[\w.\-]+-win64\.zip$') {
             throw "-DownloadUrl must point at a maxtokens-<version>-win64.zip asset (got '$DownloadUrl')."
@@ -111,7 +125,8 @@ function Resolve-Release {
         }
     }
     Write-Step "Looking up the latest release of $Repo"
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers (Get-GithubHeaders)
+    $api = "https://api.github.com/repos/$Repo/releases/latest"
+    $release = Invoke-RestMethod -Uri $api -Headers (Get-GithubHeaders $api)
     $asset = $release.assets |
         Where-Object { $_.name -match '^maxtokens-[\w.\-]+-win64\.zip$' } |
         Select-Object -First 1
@@ -139,7 +154,7 @@ function Assert-Checksum {
         throw "The release has no SHA256SUMS.txt to verify $AssetName against - pass -SkipChecksum to install it unverified."
     }
     Write-Note "verifying the SHA-256 of $AssetName"
-    $content = (Invoke-WebRequest -Uri $SumsUrl -Headers (Get-GithubHeaders) -UseBasicParsing).Content
+    $content = (Invoke-WebRequest -Uri $SumsUrl -Headers (Get-GithubHeaders $SumsUrl) -UseBasicParsing).Content
     if ($content -is [byte[]]) { $content = [System.Text.Encoding]::UTF8.GetString($content) }
     # sha256sum format: `<hex>  <name>` (a `*` before the name in binary mode).
     $expected = ''
@@ -162,22 +177,30 @@ function Save-Zip {
     param([string]$Url)
     Write-Step "Downloading $Url"
     $path = Join-Path $TempRoot ('maxtokens-download-' + [guid]::NewGuid().ToString('N') + '.zip')
-    Invoke-WebRequest -Uri $Url -OutFile $path -UseBasicParsing
+    Invoke-WebRequest -Uri $Url -OutFile $path -Headers (Get-GithubHeaders $Url) -UseBasicParsing
     return $path
 }
 
-# Extracts the zip and returns the extraction root and the exe inside it (the
-# zip is flat today, but a top-level folder would work too).
+# Extracts the zip into $Destination and returns the exe inside it (the zip
+# is flat today, but a top-level folder would work too). The caller names and
+# registers the folder for cleanup BEFORE calling, so a failure in here — the
+# archive is not a zip, the exe is missing — never leaks it.
 function Expand-Zip {
-    param([string]$ZipPath)
-    $dir = Join-Path $TempRoot ('maxtokens-install-' + [guid]::NewGuid().ToString('N'))
-    Expand-Archive -LiteralPath $ZipPath -DestinationPath $dir -Force
-    $exe = Get-ChildItem -LiteralPath $dir -Recurse -Filter 'maxtokens.exe' | Select-Object -First 1
+    param([string]$ZipPath, [string]$Destination)
+    try {
+        Expand-Archive -LiteralPath $ZipPath -DestinationPath $Destination -Force
+    }
+    catch {
+        # Expand-Archive can fail with an empty message (a FileFormatException on
+        # a file that is not a zip): say what was being extracted and why it failed.
+        $kind = $_.Exception.GetType().Name
+        throw "cannot extract the downloaded archive ($kind): $ZipPath is not a valid zip - $_"
+    }
+    $exe = Get-ChildItem -LiteralPath $Destination -Recurse -Filter 'maxtokens.exe' | Select-Object -First 1
     if (-not $exe) {
-        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue } catch { }
         throw 'maxtokens.exe not found inside the downloaded archive.'
     }
-    return [pscustomobject]@{ Root = $dir; Exe = $exe.FullName }
+    return $exe.FullName
 }
 
 # ------------------------------------------------------------ process ------
@@ -251,15 +274,21 @@ function Set-UserPath([string]$value, [string]$kind) {
     finally { $key.Close() }
     # Tell Explorer (and so every new terminal) the environment changed, the
     # way SetEnvironmentVariable would have: HWND_BROADCAST, WM_SETTINGCHANGE,
-    # SMTO_ABORTIFHUNG.
-    if (-not ('MaxTokens.NativeMethods' -as [type])) {
-        Add-Type -Namespace MaxTokens -Name NativeMethods -MemberDefinition @'
+    # SMTO_ABORTIFHUNG. Cosmetic on top of the registry write: a failure
+    # (Add-Type without a compiler, on Server Core) is a warning, not an abort.
+    try {
+        if (-not ('MaxTokens.NativeMethods' -as [type])) {
+            Add-Type -Namespace MaxTokens -Name NativeMethods -MemberDefinition @'
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
 public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
 '@
+        }
+        $result = [UIntPtr]::Zero
+        [void][MaxTokens.NativeMethods]::SendMessageTimeout([IntPtr]0xFFFF, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
     }
-    $result = [UIntPtr]::Zero
-    [void][MaxTokens.NativeMethods]::SendMessageTimeout([IntPtr]0xFFFF, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+    catch {
+        Write-Warning "could not broadcast the PATH change; new terminals see it after the next sign-in ($_)."
+    }
 }
 
 function Test-UserPathHas([string]$dir) {
@@ -288,9 +317,10 @@ try {
     $zip = Save-Zip -Url $release.ZipUrl
     $tempDirs += $zip
     Assert-Checksum -ZipPath $zip -AssetName $release.Name -SumsUrl $release.SumsUrl
-    $expanded = Expand-Zip -ZipPath $zip
-    $tempDirs += $expanded.Root
-    $binDir = Split-Path -Parent $expanded.Exe
+    $extractDir = Join-Path $TempRoot ('maxtokens-install-' + [guid]::NewGuid().ToString('N'))
+    $tempDirs += $extractDir
+    $exe = Expand-Zip -ZipPath $zip -Destination $extractDir
+    $binDir = Split-Path -Parent $exe
 
     $isUpgrade = Test-Path -LiteralPath (Join-Path $InstallDir 'maxtokens.exe')
     if ($isUpgrade) { Write-Step "Upgrading $InstallDir" }
@@ -301,7 +331,18 @@ try {
 
     Stop-MaxTokens -ExePath $targetExe
 
-    Copy-Item -LiteralPath $expanded.Exe -Destination $targetExe -Force
+    # Copy beside the target, then rename over it: a half-written exe never
+    # sits at maxtokens.exe, whatever happens during the copy. Same folder, so
+    # the move is a rename; -Force overwrites the old file (PS 5.1 and 7).
+    $staged = "$targetExe.new"
+    try {
+        Copy-Item -LiteralPath $exe -Destination $staged -Force
+        Move-Item -LiteralPath $staged -Destination $targetExe -Force
+    }
+    catch {
+        try { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue } catch { }
+        throw
+    }
     # Future-proofing: if a release ever ships helper DLLs next to the exe,
     # bring them along (MSVC builds link everything statically today).
     Get-ChildItem -LiteralPath $binDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
