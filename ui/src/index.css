@@ -1,0 +1,18 @@
+@import "tailwindcss";
+
+/* The panel is a small popover: compact type, no scrollbars unless needed. */
+@theme {
+  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  @apply antialiased select-none;
+  font-size: 13px;
+}
