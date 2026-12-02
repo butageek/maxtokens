@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The panel window: no Tauri API calls yet — the host pushes data via window.__MAXTOKENS__",
+  "windows": ["panel"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,15 @@
+{
+  "name": "maxtokens",
+  "private": true,
+  "version": "0.1.0",
+  "description": "See your limits before you hit them — tray app and CLI for AI coding-plan quotas",
+  "license": "MIT",
+  "scripts": {
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}
