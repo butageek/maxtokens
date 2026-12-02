@@ -30,8 +30,10 @@ const FIRST_ROUND_TIMEOUT: Duration = Duration::from_secs(25);
 struct Shell {
     host: Arc<Host>,
     tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
-    /// The readings last pushed to the page; avoids re-sending identical JSON.
-    pushed: Mutex<Vec<Usage>>,
+    /// The readings last pushed to the page (`None` until the first push), so
+    /// unchanged readings are not re-sent — but the very first, even empty,
+    /// reading is (it must replace the page's demo data).
+    pushed: Mutex<Option<Vec<Usage>>>,
     /// When the panel was last hidden by losing focus: a tray click that
     /// arrives right after that (the click itself stole the focus) must not
     /// re-open it.
@@ -49,7 +51,7 @@ pub fn run() {
         .manage(Shell {
             host,
             tray: Mutex::new(None),
-            pushed: Mutex::new(Vec::new()),
+            pushed: Mutex::new(None),
             hidden_at: Mutex::new(None),
         })
         .setup(|app| {
@@ -168,7 +170,8 @@ fn toggle_panel(app: &AppHandle<Rtauri>) {
             let _ = panel.center();
             let _ = panel.show();
             let _ = panel.set_focus();
-            push_readings(app);
+            // The page may have (re)loaded while hidden: always push on show.
+            push_readings(app, true);
         }
     }
 }
@@ -176,7 +179,7 @@ fn toggle_panel(app: &AppHandle<Rtauri>) {
 fn refresh(app: &AppHandle<Rtauri>) {
     let shell = app.state::<Shell>();
     shell.host.refresh();
-    push_readings(app);
+    push_readings(app, true);
 }
 
 /// Watches the scheduler and pushes changed readings to the page and the tray.
@@ -184,7 +187,7 @@ fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>) {
     // Wait (briefly) for the first round so the first paint has real data.
     host.wait_first_round(FIRST_ROUND_TIMEOUT);
     loop {
-        let changed = push_readings(&app);
+        let changed = push_readings(&app, false);
         if changed {
             let shell = app.state::<Shell>();
             let readings = host.readings();
@@ -203,17 +206,18 @@ fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>) {
     }
 }
 
-/// Sends the readings to the page when they differ from the last push.
-/// Returns whether anything was sent.
-fn push_readings(app: &AppHandle<Rtauri>) -> bool {
+/// Sends the readings to the page unless they match the last push (or
+/// `force`). Returns whether anything was sent.
+fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> bool {
     let shell = app.state::<Shell>();
     let readings = shell.host.readings();
-    let mut pushed = shell.pushed.lock().unwrap();
-    if *pushed == readings {
-        return false;
+    {
+        let mut pushed = shell.pushed.lock().unwrap();
+        if !force && pushed.as_ref() == Some(&readings) {
+            return false;
+        }
+        *pushed = Some(readings.clone());
     }
-    *pushed = readings.clone();
-    drop(pushed);
     if let Some(panel) = app.get_webview_window(PANEL) {
         match serde_json::to_string(&readings) {
             Ok(json) => {

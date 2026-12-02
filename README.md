@@ -13,7 +13,7 @@ Scaffolded: a Cargo workspace with the `usage-core` library (provider adapters, 
 ## Design notes
 
 - Rust core with one provider adapter per service, each parser tested from saved JSON fixtures — the part that rots when providers change their APIs is the part that is cheapest to test.
-- Tauri 2 shell: tray, popover panel, notifications, autostart, updater.
+- Tauri 2 shell: tray + popover panel now; notifications, autostart and the updater are planned, not built.
 - Vite + React + TypeScript + Tailwind UI, client-only.
 - Keys come from environment variables (`OPENCODE_GO_API_KEY`, `ZAI_API_KEY`, `ZAI_CN_API_KEY`); nothing is written to disk.
 - A CLI (`maxtokens-cli --json` / `--watch`) exposes the same data for terminals and automations.
