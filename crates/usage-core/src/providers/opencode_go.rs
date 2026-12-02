@@ -66,7 +66,7 @@ impl crate::provider::Provider for OpenCodeGo {
     }
 
     fn usage(&self) -> Result<Vec<QuotaWindow>> {
-        let response = get_json(self.http.as_ref(), self.id(), &self.request())?;
+        let response = get_json(self.http.as_ref(), Provider::OpenCodeGo, &self.request())?;
         parse_usage(&response.body)
     }
 }
@@ -275,7 +275,7 @@ mod tests {
             matches!(err, Error::Unauthorized { status: 403, .. }),
             "{err}"
         );
-        assert!(err.to_string().contains("maxtokens login opencode-go"));
+        assert!(err.to_string().contains("OPENCODE_GO_API_KEY"), "{err}");
 
         let http = MockHttp::with(500, "boom");
         let adapter = OpenCodeGo::with_http("k", "https://opencode.example", Box::new(http));

@@ -40,8 +40,8 @@ pub trait Provider: Send + Sync {
     }
 }
 
-/// An adapter slot whose key is not stored yet. It never touches the network;
-/// every read fails with the `maxtokens login <provider>` hint so the table,
+/// An adapter slot whose key is not set. It never touches the network;
+/// every read fails with the "set <VAR>" hint so the table,
 /// the tray and the JSON all say the same thing.
 pub struct Unconfigured {
     provider: ProviderKind,
@@ -59,7 +59,7 @@ impl Provider for Unconfigured {
     }
 
     fn usage(&self) -> Result<Vec<QuotaWindow>> {
-        Err(crate::error::Error::no_key(self.id()))
+        Err(crate::error::Error::no_key(self.provider))
     }
 }
 
@@ -111,6 +111,9 @@ mod tests {
         assert!(u.windows.is_empty());
         assert!(u.fetched_at.is_none());
         let err = u.error.unwrap();
-        assert!(err.contains("maxtokens login opencode-go"), "{err}");
+        assert!(
+            err.contains("Set the OPENCODE_GO_API_KEY environment variable"),
+            "{err}"
+        );
     }
 }

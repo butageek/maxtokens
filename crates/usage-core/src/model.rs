@@ -1,6 +1,6 @@
 //! The normalized data model every adapter maps its provider's answer onto.
 //!
-//! These types are also the wire format: `maxtokens --json` prints a
+//! These types are also the wire format: `maxtokens-cli --json` prints a
 //! `Vec<Usage>` and the tray app hands the same JSON to the UI, so the serde
 //! field names are a contract (snake_case, RFC 3339 timestamps).
 
@@ -12,8 +12,8 @@ use std::time::Duration;
 
 /// The providers MaxTokens knows about.
 ///
-/// The string ids are stable: they are the config keys, the keyring account
-/// names and the `provider` field of [`Usage`] JSON.
+/// The string ids are stable: they name the key environment variables
+/// ([`crate::keys`]) and are the `provider` field of [`Usage`] JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Provider {
     /// OpenCode Go — `https://opencode.ai/inference/go/v1/usage`.
@@ -30,7 +30,7 @@ pub enum Provider {
 impl Provider {
     pub const ALL: [Provider; 3] = [Provider::OpenCodeGo, Provider::Zai, Provider::ZaiCn];
 
-    /// Stable identifier used in config, keyring and JSON.
+    /// Stable identifier: the env-var suffix and the JSON `provider` field.
     pub fn id(&self) -> &'static str {
         match self {
             Provider::OpenCodeGo => "opencode-go",
@@ -45,15 +45,6 @@ impl Provider {
             Provider::OpenCodeGo => "OpenCode Go",
             Provider::Zai => "z.ai GLM Coding Plan",
             Provider::ZaiCn => "GLM Coding Plan (China)",
-        }
-    }
-
-    /// Where the user gets the key from (one line, shown by `maxtokens login`).
-    pub fn key_source(&self) -> &'static str {
-        match self {
-            Provider::OpenCodeGo => "OpenCode Console → API keys (the same key you use for Go)",
-            Provider::Zai => "z.ai console → API keys (international site)",
-            Provider::ZaiCn => "open.bigmodel.cn console → API keys (China site)",
         }
     }
 

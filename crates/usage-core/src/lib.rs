@@ -4,7 +4,7 @@
 //!   adapter maps onto, and the JSON the CLI prints and the UI renders.
 //! * [`provider::Provider`] — the adapter trait; [`providers`] holds the
 //!   adapters (OpenCode Go, z.ai GLM Coding Plan on both sites) and the factory
-//!   that builds them from [`config::Config`] + keys from [`secrets`].
+//!   that builds them from the environment keys in [`keys`].
 //! * [`http`] — the transport (`ureq`, blocking, `User-Agent: maxtokens/<version>`),
 //!   behind a trait so parsers are tested from fixtures with no network.
 //! * [`scheduler::Scheduler`] — one std thread per provider on its own
@@ -12,14 +12,14 @@
 //!
 //! Parsers are unit-tested from hand-written fixtures in `fixtures/*.json`.
 //! If a provider changes its API, write the new shape as a fixture first.
-pub mod config;
+
 pub mod error;
 pub mod http;
+pub mod keys;
 pub mod model;
 pub mod provider;
 pub mod providers;
 pub mod scheduler;
-pub mod secrets;
 
 pub use error::{Error, Result};
 pub use model::{Provider, QuotaWindow, Usage};

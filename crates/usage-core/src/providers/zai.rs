@@ -3,7 +3,9 @@
 // Undocumented but stable: it is what z.ai's own coding plugins call
 // (github.com/zai-org/zai-coding-plugins, `glm-plan-usage`), on both sites:
 // `https://api.z.ai` (international) and `https://open.bigmodel.cn` (China).
-// Auth: the coding-plan API key as a Bearer token.
+// Auth: the coding-plan API key as a Bearer token. TODO: verify with a real key
+// after landing — z.ai's own plugin sends the raw key without `Bearer`, other
+// clients send `Bearer`; the international site is reported to require it.
 //
 // Shape (hand-written, synthetic):
 // { "code": 200, "success": true,
@@ -122,7 +124,7 @@ impl crate::provider::Provider for Zai {
     }
 
     fn usage(&self) -> Result<Vec<QuotaWindow>> {
-        let response = get_json(self.http.as_ref(), self.id(), &self.request())?;
+        let response = get_json(self.http.as_ref(), self.site.provider(), &self.request())?;
         let parsed = parse_quota(&response.body, chrono::Utc::now())?;
         *self.plan.lock().unwrap() = parsed.plan;
         Ok(parsed.windows)
@@ -658,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn unauthorized_maps_to_the_login_hint() {
+    fn unauthorized_names_the_env_var() {
         let http = MockHttp::with(401, r#"{"success":false,"code":401,"msg":"invalid key"}"#);
         let adapter = Zai::with_http(Site::China, "k", CHINA_BASE_URL, Box::new(http));
         let err = adapter.usage().unwrap_err();
@@ -666,7 +668,7 @@ mod tests {
             matches!(err, Error::Unauthorized { status: 401, .. }),
             "{err}"
         );
-        assert!(err.to_string().contains("maxtokens login zai-cn"));
+        assert!(err.to_string().contains("ZAI_CN_API_KEY"), "{err}");
         assert!(adapter.plan().is_none());
     }
 }

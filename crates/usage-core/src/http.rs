@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{Error, Result};
+use crate::model::Provider;
 
 /// How long a single request may take, end to end.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -130,16 +131,13 @@ impl Http for UreqHttp {
 
 /// Shared helper for adapters: performs the GET, maps transport errors to the
 /// provider, and turns 401/403 into [`Error::Unauthorized`].
-pub fn get_json(http: &dyn Http, provider: &str, request: &Request) -> Result<Response> {
+pub fn get_json(http: &dyn Http, provider: Provider, request: &Request) -> Result<Response> {
     let response = http.get(request).map_err(|e| with_provider(e, provider))?;
     match response.status {
-        401 | 403 => Err(Error::Unauthorized {
-            provider: provider.to_string(),
-            status: response.status,
-        }),
+        401 | 403 => Err(Error::unauthorized(provider, response.status)),
         200..=299 => Ok(response),
         status => Err(Error::Http {
-            provider: provider.to_string(),
+            provider: provider.id().to_string(),
             url: request.url.clone(),
             status,
             body: Error::snippet(&response.body),
@@ -147,10 +145,10 @@ pub fn get_json(http: &dyn Http, provider: &str, request: &Request) -> Result<Re
     }
 }
 
-fn with_provider(error: Error, provider: &str) -> Error {
+fn with_provider(error: Error, provider: Provider) -> Error {
     match error {
         Error::Transport { url, message, .. } => Error::Transport {
-            provider: provider.to_string(),
+            provider: provider.id().to_string(),
             url,
             message,
         },
@@ -234,15 +232,15 @@ mod tests {
         let req = Request::get("https://example.invalid/x").bearer("k");
 
         let http = MockHttp::with(401, "");
-        let err = get_json(&http, "zai", &req).unwrap_err();
+        let err = get_json(&http, Provider::Zai, &req).unwrap_err();
         assert!(
             matches!(err, Error::Unauthorized { status: 401, .. }),
             "{err}"
         );
-        assert!(err.to_string().contains("maxtokens login zai"));
+        assert!(err.to_string().contains("ZAI_API_KEY"), "{err}");
 
         let http = MockHttp::with(429, "{\"error\":\"slow down\"}");
-        let err = get_json(&http, "zai", &req).unwrap_err();
+        let err = get_json(&http, Provider::Zai, &req).unwrap_err();
         match err {
             Error::Http { status, body, .. } => {
                 assert_eq!((status, body.as_str()), (429, "{\"error\":\"slow down\"}"))
@@ -251,7 +249,7 @@ mod tests {
         }
 
         let http = MockHttp::with(204, "");
-        let ok = get_json(&http, "zai", &req).unwrap();
+        let ok = get_json(&http, Provider::Zai, &req).unwrap();
         assert_eq!(ok.status, 204);
 
         let seen = http.seen();
