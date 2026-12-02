@@ -18,9 +18,8 @@ export default function App() {
         <div className="px-4 py-6 text-center text-[12px] text-slate-500 dark:text-slate-400">
           <p>No provider keys set yet.</p>
           <p className="mt-1">
-            Set <code className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">OPENCODE_GO_API_KEY</code>,{' '}
-            <code className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">ZAI_API_KEY</code> or{' '}
-            <code className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">ZAI_CN_API_KEY</code> to add one.
+            Set <code className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">OPENCODE_GO_API_KEY</code> or{' '}
+            <code className="rounded bg-slate-200 px-1 py-0.5 font-mono text-[11px] dark:bg-slate-800">ZAI_API_KEY</code> to add one.
           </p>
         </div>
       ) : (

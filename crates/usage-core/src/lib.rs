@@ -3,8 +3,8 @@
 //! * [`model`] — the normalized [`model::Usage`] / [`model::QuotaWindow`] every
 //!   adapter maps onto, and the JSON the CLI prints and the UI renders.
 //! * [`provider::Provider`] — the adapter trait; [`providers`] holds the
-//!   adapters (OpenCode Go, z.ai GLM Coding Plan on both sites) and the factory
-//!   that builds them from the environment keys in [`keys`].
+//!   adapters (OpenCode Go, z.ai GLM Coding Plan) and the factory that builds
+//!   them from the environment keys in [`keys`].
 //! * [`http`] — the transport (`ureq`, blocking, `User-Agent: maxtokens/<version>`),
 //!   behind a trait so parsers are tested from fixtures with no network.
 //! * [`scheduler::Scheduler`] — one std thread per provider on its own

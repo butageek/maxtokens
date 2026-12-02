@@ -1,8 +1,8 @@
 // z.ai GLM Coding Plan — `GET {base}/api/monitor/usage/quota/limit`.
 //
 // Undocumented but stable: it is what z.ai's own coding plugins call
-// (github.com/zai-org/zai-coding-plugins, `glm-plan-usage`), on both sites:
-// `https://api.z.ai` (international) and `https://open.bigmodel.cn` (China).
+// (github.com/zai-org/zai-coding-plugins, `glm-plan-usage`) on the
+// international site, `https://api.z.ai` (the only site MaxTokens supports).
 // Auth: the coding-plan API key as a Bearer token. TODO: verify with a real key
 // after landing — z.ai's own plugin sends the raw key without `Bearer`, other
 // clients send `Bearer`; the international site is reported to require it.
@@ -26,10 +26,9 @@
 // epoch milliseconds (absent for the monthly tool allowance). A key without a
 // plan answers `{"success":false,"code":500,"msg":"当前用户不存在coding plan"}`.
 //
-// The unit table, the (5, 1) sentinel for the tool allowance and the two-site
-// layout follow TokenBar's MIT-licensed Dart implementation
-// (github.com/lwh0630/TokenBar, `quota_api_providers.dart`); re-implemented
-// here, not copied.
+// The unit table and the (5, 1) sentinel for the tool allowance follow TokenBar's
+// MIT-licensed Dart implementation (github.com/lwh0630/TokenBar,
+// `quota_api_providers.dart`); re-implemented here, not copied.
 
 use std::sync::Mutex;
 
@@ -39,8 +38,7 @@ use crate::error::{Error, Result};
 use crate::http::{self, Http, Request};
 use crate::model::{clamp_percent, Provider, QuotaWindow, Scope};
 
-pub const INTERNATIONAL_BASE_URL: &str = "https://api.z.ai";
-pub const CHINA_BASE_URL: &str = "https://open.bigmodel.cn";
+pub const DEFAULT_BASE_URL: &str = "https://api.z.ai";
 const QUOTA_PATH: &str = "/api/monitor/usage/quota/limit";
 
 /// Minutes per `unit` value (unit 1 = day, 3 = hour, 5 = minute, 6 = week).
@@ -51,32 +49,7 @@ const FIVE_HOUR: i64 = 5 * HOUR;
 const WEEK: i64 = 7 * DAY;
 const MONTH: i64 = 30 * DAY;
 
-/// Which z.ai site the key belongs to. The two have separate accounts and
-/// keys, hence two provider ids.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Site {
-    International,
-    China,
-}
-
-impl Site {
-    pub fn provider(self) -> Provider {
-        match self {
-            Site::International => Provider::Zai,
-            Site::China => Provider::ZaiCn,
-        }
-    }
-
-    pub fn base_url(self) -> &'static str {
-        match self {
-            Site::International => INTERNATIONAL_BASE_URL,
-            Site::China => CHINA_BASE_URL,
-        }
-    }
-}
-
 pub struct Zai {
-    site: Site,
     key: String,
     base_url: String,
     http: Box<dyn Http>,
@@ -84,25 +57,18 @@ pub struct Zai {
 }
 
 impl Zai {
-    /// Production adapter: real transport, official site host.
-    pub fn new(site: Site, key: impl Into<String>) -> Zai {
+    /// Production adapter: real transport, official host.
+    pub fn new(key: impl Into<String>) -> Zai {
         Zai::with_http(
-            site,
             key,
-            site.base_url(),
+            DEFAULT_BASE_URL,
             Box::new(crate::http::UreqHttp::default()),
         )
     }
 
-    /// Adapter over an injected transport and base URL (tests, proxies).
-    pub fn with_http(
-        site: Site,
-        key: impl Into<String>,
-        base_url: &str,
-        http: Box<dyn Http>,
-    ) -> Zai {
+    /// Adapter over an injected transport and base URL (tests, `ZAI_API_BASE`).
+    pub fn with_http(key: impl Into<String>, base_url: &str, http: Box<dyn Http>) -> Zai {
         Zai {
-            site,
             key: key.into(),
             base_url: base_url.trim_end_matches('/').to_string(),
             http,
@@ -120,11 +86,11 @@ impl Zai {
 
 impl crate::provider::Provider for Zai {
     fn id(&self) -> &str {
-        self.site.provider().id()
+        Provider::Zai.id()
     }
 
     fn usage(&self) -> Result<Vec<QuotaWindow>> {
-        let provider = self.site.provider();
+        let provider = Provider::Zai;
         let request = self.request();
         let response = http::send(self.http.as_ref(), provider, &request)?;
         let now = chrono::Utc::now();
@@ -230,7 +196,7 @@ enum Envelope {
     NotJson(serde_json::Error),
 }
 
-const NO_PLAN: &str = "this key has no GLM Coding Plan (subscribe on z.ai or open.bigmodel.cn)";
+const NO_PLAN: &str = "this key has no GLM Coding Plan (subscribe on z.ai)";
 
 fn no_plan(error: &Error) -> bool {
     matches!(error, Error::Protocol { message, .. } if message == NO_PLAN)
@@ -558,7 +524,8 @@ mod tests {
 
     #[test]
     fn credit_limits_and_minute_units_are_recognized() {
-        let parsed = parse_quota(Provider::Zai, &fixture("zai_quota_cn.json"), now()).unwrap();
+        // The newer encoding of the same pools: credit-based plans.
+        let parsed = parse_quota(Provider::Zai, &fixture("zai_quota_credits.json"), now()).unwrap();
         let ids: Vec<&str> = parsed.windows.iter().map(|w| w.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -664,8 +631,6 @@ mod tests {
         let err = parse_quota(Provider::Zai, &fixture("zai_no_plan.json"), now()).unwrap_err();
         let msg = err.to_string();
         assert!(msg.starts_with("zai: "), "{msg}");
-        let err = parse_quota(Provider::ZaiCn, &fixture("zai_no_plan.json"), now()).unwrap_err();
-        assert!(err.to_string().starts_with("zai-cn: "), "{err}");
         assert!(msg.contains("no GLM Coding Plan"), "{msg}");
 
         let err = parse_quota(
@@ -718,57 +683,40 @@ mod tests {
 
     #[test]
     fn adapters_hit_the_right_host_with_a_bearer_token() {
-        for (site, host, id) in [
-            (Site::International, "https://api.z.ai", "zai"),
-            (Site::China, "https://open.bigmodel.cn", "zai-cn"),
-        ] {
-            let http = Arc::new(MockHttp::ok(&fixture("zai_quota_intl.json")));
-            let adapter = Zai::with_http(
-                site,
-                "sk-test-key",
-                &format!("{host}/"),
-                Box::new(http.clone()),
-            );
-            assert_eq!(adapter.id(), id);
-            adapter.usage().unwrap();
-            let seen = http.seen();
-            assert_eq!(
-                seen[0].url,
-                format!("{host}/api/monitor/usage/quota/limit"),
-                "trailing slash trimmed"
-            );
-            assert!(seen[0]
-                .headers
-                .contains(&("Authorization", "Bearer sk-test-key".to_string())));
-            assert_eq!(adapter.plan().as_deref(), Some("Pro"));
-            assert!(
-                !seen[0].url.contains("sk-test-key"),
-                "the key never travels in the URL"
-            );
-        }
+        let http = Arc::new(MockHttp::ok(&fixture("zai_quota_intl.json")));
+        let adapter = Zai::with_http("sk-test-key", "https://api.z.ai/", Box::new(http.clone()));
+        assert_eq!(adapter.id(), "zai");
+        adapter.usage().unwrap();
+        let seen = http.seen();
+        assert_eq!(
+            seen[0].url, "https://api.z.ai/api/monitor/usage/quota/limit",
+            "trailing slash trimmed"
+        );
+        assert!(seen[0]
+            .headers
+            .contains(&("Authorization", "Bearer sk-test-key".to_string())));
+        assert_eq!(adapter.plan().as_deref(), Some("Pro"));
+        assert!(
+            !seen[0].url.contains("sk-test-key"),
+            "the key never travels in the URL"
+        );
     }
 
     #[test]
     fn error_statuses_use_the_envelope_when_it_explains_the_failure() {
         // The real no-plan answer on an error status: the hint survives.
         let http = MockHttp::with(403, &fixture("zai_no_plan.json"));
-        let adapter = Zai::with_http(Site::China, "k", CHINA_BASE_URL, Box::new(http));
+        let adapter = Zai::with_http("k", DEFAULT_BASE_URL, Box::new(http));
         let err = adapter.usage().unwrap_err();
         assert!(matches!(err, Error::Protocol { .. }), "{err}");
         assert!(
-            err.to_string().starts_with("zai-cn: ")
-                && err.to_string().contains("no GLM Coding Plan"),
+            err.to_string().starts_with("zai: ") && err.to_string().contains("no GLM Coding Plan"),
             "{err}"
         );
 
         // A 500 with a non-JSON body: the status error, with the body snippet.
         let http = MockHttp::with(500, "<html>upstream</html>");
-        let adapter = Zai::with_http(
-            Site::International,
-            "k",
-            INTERNATIONAL_BASE_URL,
-            Box::new(http),
-        );
+        let adapter = Zai::with_http("k", DEFAULT_BASE_URL, Box::new(http));
         let err = adapter.usage().unwrap_err();
         match err {
             Error::Http { status, body, .. } => {
@@ -779,12 +727,7 @@ mod tests {
 
         // 401 with an envelope saying the key is bad: the env-var hint wins over "code 401".
         let http = MockHttp::with(401, r#"{"success":false,"code":401,"msg":"invalid key"}"#);
-        let adapter = Zai::with_http(
-            Site::International,
-            "k",
-            INTERNATIONAL_BASE_URL,
-            Box::new(http),
-        );
+        let adapter = Zai::with_http("k", DEFAULT_BASE_URL, Box::new(http));
         let err = adapter.usage().unwrap_err();
         assert!(
             matches!(err, Error::Unauthorized { status: 401, .. }),
@@ -797,23 +740,13 @@ mod tests {
             429,
             r#"{"success":false,"code":429,"msg":"too many requests"}"#,
         );
-        let adapter = Zai::with_http(
-            Site::International,
-            "k",
-            INTERNATIONAL_BASE_URL,
-            Box::new(http),
-        );
+        let adapter = Zai::with_http("k", DEFAULT_BASE_URL, Box::new(http));
         let err = adapter.usage().unwrap_err();
         assert!(err.to_string().contains("too many requests"), "{err}");
 
         // 200 with garbage: a protocol error, never a success.
         let http = MockHttp::ok("not json");
-        let adapter = Zai::with_http(
-            Site::International,
-            "k",
-            INTERNATIONAL_BASE_URL,
-            Box::new(http),
-        );
+        let adapter = Zai::with_http("k", DEFAULT_BASE_URL, Box::new(http));
         assert!(adapter
             .usage()
             .unwrap_err()

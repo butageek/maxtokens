@@ -128,7 +128,7 @@ mod tests {
             msg.contains("HTTP 403") && msg.contains("OPENCODE_GO_API_KEY"),
             "{msg}"
         );
-        let msg = Error::protocol("zai-cn", "odd").to_string();
-        assert!(msg.starts_with("zai-cn: unexpected response: odd"), "{msg}");
+        let msg = Error::protocol("zai", "odd").to_string();
+        assert!(msg.starts_with("zai: unexpected response: odd"), "{msg}");
     }
 }

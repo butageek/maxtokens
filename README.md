@@ -4,7 +4,7 @@
 
 MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left and when it resets — the 5-hour, weekly and monthly windows, the shared allowance pools, and the pace you are burning through them — in one glance from the tray.
 
-Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding Plan (international and China sites) and OpenCode Go, with more adapters to follow.
+Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`) and OpenCode Go, with more adapters to follow.
 
 ## Status
 
@@ -15,7 +15,7 @@ Scaffolded: a Cargo workspace with the `usage-core` library (provider adapters, 
 - Rust core with one provider adapter per service, each parser tested from saved JSON fixtures — the part that rots when providers change their APIs is the part that is cheapest to test.
 - Tauri 2 shell: tray + popover panel now; notifications, autostart and the updater are planned, not built.
 - Vite + React + TypeScript + Tailwind UI, client-only.
-- Keys come from environment variables (`OPENCODE_GO_API_KEY`, `ZAI_API_KEY`, `ZAI_CN_API_KEY`); nothing is written to disk.
+- Keys come from environment variables (`OPENCODE_GO_API_KEY`, `ZAI_API_KEY`); nothing is written to disk.
 - A CLI (`maxtokens-cli --json` / `--watch`) exposes the same data for terminals and automations.
 
 ## Development
@@ -35,7 +35,7 @@ cargo check --target x86_64-pc-windows-gnu -p maxtokens
 npm ci && npm run app:build                  # on Windows: installer under target/release/bundle/nsis
 ```
 
-Providers: `opencode-go`, `zai` (api.z.ai), `zai-cn` (open.bigmodel.cn). Set `OPENCODE_GO_API_KEY`, `ZAI_API_KEY` and/or `ZAI_CN_API_KEY` before running (Windows: `setx ZAI_API_KEY <key>`, then a new terminal).
+Providers: `opencode-go`, `zai` (api.z.ai; `ZAI_API_BASE` overrides the host). Set `OPENCODE_GO_API_KEY` and/or `ZAI_API_KEY` before running (Windows: `setx ZAI_API_KEY <key>`, then a new terminal).
 
 ## License
 

@@ -4,12 +4,7 @@
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_maxtokens-cli");
-const KEY_VARS: [&str; 4] = [
-    "OPENCODE_GO_API_KEY",
-    "ZAI_API_KEY",
-    "ZAI_CN_API_KEY",
-    "ZAI_API_BASE",
-];
+const KEY_VARS: [&str; 3] = ["OPENCODE_GO_API_KEY", "ZAI_API_KEY", "ZAI_API_BASE"];
 
 fn run(args: &[&str]) -> Output {
     let mut cmd = Command::new(BIN);
@@ -35,7 +30,7 @@ fn help_explains_the_keys_and_the_flags() {
     for needle in [
         "OPENCODE_GO_API_KEY",
         "ZAI_API_KEY",
-        "ZAI_CN_API_KEY",
+        "ZAI_API_BASE",
         "--json",
         "--watch",
         "--interval",
@@ -71,6 +66,7 @@ fn no_keys_exits_2_and_names_the_variables() {
         for var in KEY_VARS.iter().filter(|v| **v != "ZAI_API_BASE") {
             assert!(err.contains(var), "{var} missing from:\n{err}");
         }
+        assert!(!err.contains("ZAI_CN"), "the China site is gone:\n{err}");
     }
 }
 
@@ -100,13 +96,22 @@ fn explicit_provider_without_key_is_a_json_error_with_the_hint() {
 
 #[test]
 fn table_mode_shows_errors_below_the_table() {
-    let out = run(&["--provider", "zai-cn"]);
+    let out = run(&["--provider", "opencode-go"]);
     assert_eq!(out.status.code(), Some(1));
     let text = stdout(&out);
     assert!(text.starts_with("MaxTokens — "), "{text}");
     assert!(
-        text.contains("Errors:") && text.contains("ZAI_CN_API_KEY"),
+        text.contains("Errors:") && text.contains("OPENCODE_GO_API_KEY"),
         "{text}"
+    );
+
+    // The retired China-site id is a usage error, never a silent alias.
+    let out = run(&["--provider", "zai-cn"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("invalid value 'zai-cn'"),
+        "{}",
+        stderr(&out)
     );
 }
 

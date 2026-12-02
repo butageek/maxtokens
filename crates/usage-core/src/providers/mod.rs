@@ -91,15 +91,8 @@ pub fn build_provider(
             http,
         )),
         Provider::Zai => Box::new(zai::Zai::with_http(
-            zai::Site::International,
             key,
-            base_url.unwrap_or(zai::INTERNATIONAL_BASE_URL),
-            http,
-        )),
-        Provider::ZaiCn => Box::new(zai::Zai::with_http(
-            zai::Site::China,
-            key,
-            zai::CHINA_BASE_URL,
+            base_url.unwrap_or(zai::DEFAULT_BASE_URL),
             http,
         )),
     }
@@ -167,16 +160,16 @@ mod tests {
         let http = Arc::new(MockHttp::default());
         let jobs = build_jobs_with(
             http,
-            Some(&[Provider::Zai, Provider::ZaiCn, Provider::Zai]),
+            Some(&[Provider::Zai, Provider::OpenCodeGo, Provider::Zai]),
             lookup(&[("zai", "k")]),
         )
         .unwrap();
         let ids: Vec<&str> = jobs.iter().map(|j| j.provider.id()).collect();
-        assert_eq!(ids, ["zai", "zai-cn"]);
+        assert_eq!(ids, ["zai", "opencode-go"]);
         let readings = fetch_all(&jobs);
         let err = readings[1].error.clone().unwrap();
         assert!(
-            err.contains("Set the ZAI_CN_API_KEY environment variable"),
+            err.contains("Set the OPENCODE_GO_API_KEY environment variable"),
             "{err}"
         );
         assert!(readings[1].windows.is_empty());
@@ -214,18 +207,34 @@ mod tests {
     }
 
     #[test]
-    fn zai_cn_ignores_the_international_base_override() {
+    fn zai_base_override_replaces_the_default_host() {
         let http = Arc::new(MockHttp::ok(&fixture("zai_quota_intl.json")));
         let jobs = build_jobs_with(
             http.clone(),
-            Some(&[Provider::ZaiCn]),
-            lookup(&[("zai-cn", "k")]),
+            Some(&[Provider::Zai]),
+            lookup(&[("zai", "k")]),
         )
         .unwrap();
         fetch_all(&jobs);
         assert_eq!(
             http.seen()[0].url,
-            "https://open.bigmodel.cn/api/monitor/usage/quota/limit"
+            "https://api.z.ai/api/monitor/usage/quota/limit",
+            "no override: the documented host"
+        );
+
+        let proxy = Arc::new(MockHttp::ok(&fixture("zai_quota_intl.json")));
+        let shared: Arc<dyn Http> = proxy.clone();
+        let adapter = build_provider(
+            Provider::Zai,
+            "k".into(),
+            Some("https://proxy.invalid/zai"),
+            &shared,
+        );
+        adapter.usage().unwrap();
+        assert_eq!(
+            proxy.seen()[0].url,
+            "https://proxy.invalid/zai/api/monitor/usage/quota/limit",
+            "ZAI_API_BASE replaces the host"
         );
     }
 }

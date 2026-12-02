@@ -2,7 +2,7 @@
 // side is the source of truth; keep the field names in sync with
 // crates/usage-core/src/model.rs.
 
-export type ProviderId = 'opencode-go' | 'zai' | 'zai-cn' | (string & {})
+export type ProviderId = 'opencode-go' | 'zai' | (string & {})
 
 /** What a window's allowance is shared across. */
 export type Scope = 'shared' | 'tools'

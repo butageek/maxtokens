@@ -71,7 +71,7 @@ pub fn tooltip(readings: &[Usage], startup_error: Option<&str>) -> String {
         return truncate(format!("MaxTokens — {e}"));
     }
     if readings.is_empty() {
-        return "MaxTokens — no provider keys set (OPENCODE_GO_API_KEY, ZAI_API_KEY, ZAI_CN_API_KEY)".to_string();
+        return "MaxTokens — no provider keys set (OPENCODE_GO_API_KEY, ZAI_API_KEY)".to_string();
     }
     let parts: Vec<String> = readings.iter().map(provider_headline).collect();
     truncate(format!("MaxTokens — {}", parts.join(" · ")))
@@ -97,10 +97,9 @@ fn provider_headline(u: &Usage) -> String {
     }
 }
 
-/// Shorter names for the tray: "GLM Coding Plan (China)" → "GLM CN".
+/// Shorter names for the tray: "z.ai GLM Coding Plan" → "z.ai".
 fn short_name(u: &Usage) -> &str {
     match u.provider_id() {
-        "zai-cn" => "GLM CN",
         "zai" => "z.ai",
         other => other,
     }
@@ -224,17 +223,16 @@ mod tests {
                 Provider::Zai,
                 &[("five-hour", "5-hour", 22.0), ("weekly", "Weekly", 80.0)],
             ),
-            reading(Provider::ZaiCn, &[]),
             reading(Provider::OpenCodeGo, &[("weekly", "Weekly", 100.0)]),
         ];
         let tip = tooltip(&readings, None);
         assert_eq!(
             tip,
-            "MaxTokens — z.ai 20% left · GLM CN waiting… · opencode-go Weekly limited"
+            "MaxTokens — z.ai 20% left · opencode-go Weekly limited"
         );
         assert_eq!(
             tooltip(&[], None),
-            "MaxTokens — no provider keys set (OPENCODE_GO_API_KEY, ZAI_API_KEY, ZAI_CN_API_KEY)"
+            "MaxTokens — no provider keys set (OPENCODE_GO_API_KEY, ZAI_API_KEY)"
         );
         assert!(tooltip(&readings, Some("agent: bad")).starts_with("MaxTokens — agent: bad"));
     }
@@ -243,11 +241,12 @@ mod tests {
     fn menu_lists_actions_then_providers() {
         let mut readings = vec![reading(Provider::Zai, &[("five-hour", "5-hour", 22.0)])];
         readings[0].plan = Some("Pro".into());
-        let mut cn = reading(Provider::ZaiCn, &[]);
-        cn.fetched_at = None;
-        cn.error =
-            Some("zai-cn: no API key set. Set the ZAI_CN_API_KEY environment variable".into());
-        readings.push(cn);
+        let mut go = reading(Provider::OpenCodeGo, &[]);
+        go.fetched_at = None;
+        go.error = Some(
+            "opencode-go: no API key set. Set the OPENCODE_GO_API_KEY environment variable".into(),
+        );
+        readings.push(go);
         let lines = menu_lines(&readings, None);
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(texts[0], "Open MaxTokens");
@@ -255,8 +254,8 @@ mod tests {
         assert_eq!(texts[1], "Refresh now");
         assert_eq!(texts[3], "z.ai GLM Coding Plan (Pro)");
         assert_eq!(texts[4], "   5-hour 78% left");
-        assert_eq!(texts[5], "GLM Coding Plan (China) — no reading");
-        assert!(texts[6].contains("ZAI_CN_API_KEY"), "{}", texts[6]);
+        assert_eq!(texts[5], "OpenCode Go — no reading");
+        assert!(texts[6].contains("OPENCODE_GO_API_KEY"), "{}", texts[6]);
         assert_eq!(lines.last().unwrap().id, "quit");
         assert!(lines.last().unwrap().enabled);
 

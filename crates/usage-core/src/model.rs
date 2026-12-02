@@ -22,20 +22,16 @@ pub enum Provider {
     /// z.ai GLM Coding Plan, international site (`api.z.ai`).
     #[serde(rename = "zai")]
     Zai,
-    /// GLM Coding Plan, China site (`open.bigmodel.cn`).
-    #[serde(rename = "zai-cn")]
-    ZaiCn,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::OpenCodeGo, Provider::Zai, Provider::ZaiCn];
+    pub const ALL: [Provider; 2] = [Provider::OpenCodeGo, Provider::Zai];
 
     /// Stable identifier: the env-var suffix and the JSON `provider` field.
     pub fn id(&self) -> &'static str {
         match self {
             Provider::OpenCodeGo => "opencode-go",
             Provider::Zai => "zai",
-            Provider::ZaiCn => "zai-cn",
         }
     }
 
@@ -44,7 +40,6 @@ impl Provider {
         match self {
             Provider::OpenCodeGo => "OpenCode Go",
             Provider::Zai => "z.ai GLM Coding Plan",
-            Provider::ZaiCn => "GLM Coding Plan (China)",
         }
     }
 
@@ -279,21 +274,20 @@ mod tests {
                 Duration::from_secs(DEFAULT_INTERVAL_SECS)
             );
         }
-        assert_eq!(" zai-cn\n".parse::<Provider>().unwrap(), Provider::ZaiCn);
+        assert_eq!(" zai\n".parse::<Provider>().unwrap(), Provider::Zai);
         let err = "nope".parse::<Provider>().unwrap_err();
         assert_eq!(err.0, "nope");
-        assert!(
-            err.to_string().contains("opencode-go, zai, zai-cn"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("opencode-go, zai"), "{err}");
+        // Retired ids deserialize to an error, never to a different provider.
+        assert!("zai-cn".parse::<Provider>().is_err());
     }
 
     #[test]
     fn provider_ids_serialize_as_kebab_case() {
-        let json = serde_json::to_string(&Provider::ZaiCn).unwrap();
-        assert_eq!(json, "\"zai-cn\"");
-        let back: Provider = serde_json::from_str("\"opencode-go\"").unwrap();
-        assert_eq!(back, Provider::OpenCodeGo);
+        let json = serde_json::to_string(&Provider::OpenCodeGo).unwrap();
+        assert_eq!(json, "\"opencode-go\"");
+        let back: Provider = serde_json::from_str("\"zai\"").unwrap();
+        assert_eq!(back, Provider::Zai);
     }
 
     #[test]

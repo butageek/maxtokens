@@ -9,7 +9,7 @@ direct to `main`, no PRs. Keep it an MVP.
 
 A system-tray app (Rust, Tauri 2) showing how much of each AI coding-plan
 quota is left and when it resets — OpenCode Go and z.ai GLM Coding Plan
-(`api.z.ai` / `open.bigmodel.cn`) at launch — plus a CLI (`maxtokens-cli --json`)
+(`api.z.ai`, international only) at launch — plus a CLI (`maxtokens-cli --json`)
 with the same data. Windows first; macOS/Linux later.
 
 | Layer | Where | Rule |
@@ -22,9 +22,10 @@ with the same data. Windows first; macOS/Linux later.
 ## Keys
 
 Environment variables only — no config file, no credential store:
-`OPENCODE_GO_API_KEY` (opencode.go), `ZAI_API_KEY` (api.z.ai; `ZAI_API_BASE`
-overrides the host), `ZAI_CN_API_KEY` (open.bigmodel.cn). A provider is queried
-when its variable is set. Windows: `setx ZAI_API_KEY <key>` then a new terminal.
+`OPENCODE_GO_API_KEY` (opencode.go) and `ZAI_API_KEY` (api.z.ai;
+`ZAI_API_BASE` overrides the host). The China site (`open.bigmodel.cn`) is out
+of scope — international only. A provider is queried when its variable is set.
+Windows: `setx ZAI_API_KEY <key>` then a new terminal.
 
 ## Environment
 

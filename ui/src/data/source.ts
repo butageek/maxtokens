@@ -108,14 +108,6 @@ export function mockUsage(now: number = Date.now()): Usage[] {
       ],
       error: 'HTTP 503 from https://opencode.ai/inference/go/v1/usage: upstream unavailable',
     },
-    {
-      provider: 'zai-cn',
-      name: 'GLM Coding Plan (China)',
-      interval_secs: 300,
-      fetched_at: null,
-      windows: [],
-      error: 'zai-cn: no API key set. Set the ZAI_CN_API_KEY environment variable (open.bigmodel.cn console → API keys) — on Windows: setx ZAI_CN_API_KEY <key>, then open a new terminal.',
-    },
   ]
 }
 

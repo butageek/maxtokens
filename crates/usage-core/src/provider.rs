@@ -10,7 +10,7 @@ use crate::model::{Provider as ProviderKind, QuotaWindow, Usage};
 /// One quota provider. Implementations hold their key and transport, so
 /// `usage()` takes no arguments and the trait is object-safe (`Box<dyn Provider>`).
 pub trait Provider: Send + Sync {
-    /// Stable provider id (`"zai"`, `"zai-cn"`, `"opencode-go"`).
+    /// Stable provider id (`"zai"`, `"opencode-go"`).
     fn id(&self) -> &str;
 
     /// Fetch the current quota windows. Errors carry the provider id and a

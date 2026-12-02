@@ -242,8 +242,9 @@ mod tests {
             ],
         );
         go.fetched_at = Some(n - chrono::Duration::seconds(121));
-        let mut cn = usage(
-            Provider::ZaiCn,
+        // A second OpenCode Go reading: the OTHER column, an error line and "last good".
+        let mut other = usage(
+            Provider::OpenCodeGo,
             vec![QuotaWindow::new(
                 "window-2",
                 "18h window",
@@ -251,11 +252,12 @@ mod tests {
                 Scope::Shared,
             )],
         );
-        cn.error =
-            Some("zai-cn: no API key set. Set the ZAI_CN_API_KEY environment variable".into());
-        cn.fetched_at = Some(n - chrono::Duration::seconds(10));
+        other.error = Some(
+            "opencode-go: no API key set. Set the OPENCODE_GO_API_KEY environment variable".into(),
+        );
+        other.fetched_at = Some(n - chrono::Duration::seconds(10));
 
-        let out = table(&[zai, go, cn], n);
+        let out = table(&[zai, go, other], n);
         let lines: Vec<&str> = out.lines().collect();
         assert_eq!(lines.len(), 6, "{out}");
         assert_eq!(
@@ -272,11 +274,11 @@ mod tests {
         );
         assert_eq!(
             lines[3],
-            "zai-cn       —            —                —             18h window 95%  last good"
+            "opencode-go  —            —                —             18h window 95%  last good"
         );
         assert_eq!(lines[4], "Errors:");
         assert!(
-            lines[5].starts_with("  zai-cn: zai-cn: no API key set"),
+            lines[5].starts_with("  opencode-go: opencode-go: no API key set"),
             "{out}"
         );
     }

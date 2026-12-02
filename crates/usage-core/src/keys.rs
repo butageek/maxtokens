@@ -5,7 +5,6 @@
 //! |---|---|---|
 //! | `opencode-go` | `OPENCODE_GO_API_KEY` | — |
 //! | `zai` (api.z.ai) | `ZAI_API_KEY` | `ZAI_API_BASE` |
-//! | `zai-cn` (open.bigmodel.cn) | `ZAI_CN_API_KEY` | — |
 //!
 //! Windows: `setx ZAI_API_KEY <key>` (then open a new terminal) or set it for
 //! one session with `$env:ZAI_API_KEY = "<key>"` in PowerShell.
@@ -17,7 +16,6 @@ pub fn key_var(provider: Provider) -> &'static str {
     match provider {
         Provider::OpenCodeGo => "OPENCODE_GO_API_KEY",
         Provider::Zai => "ZAI_API_KEY",
-        Provider::ZaiCn => "ZAI_CN_API_KEY",
     }
 }
 
@@ -50,7 +48,6 @@ pub fn key_source(provider: Provider) -> &'static str {
     match provider {
         Provider::OpenCodeGo => "OpenCode Console → API keys (the same key you use for Go)",
         Provider::Zai => "z.ai console → API keys (international site)",
-        Provider::ZaiCn => "open.bigmodel.cn console → API keys (China site)",
     }
 }
 
@@ -61,14 +58,11 @@ mod tests {
     #[test]
     fn every_provider_has_a_key_variable() {
         let vars: Vec<&str> = Provider::ALL.iter().map(|p| key_var(*p)).collect();
-        assert_eq!(
-            vars,
-            ["OPENCODE_GO_API_KEY", "ZAI_API_KEY", "ZAI_CN_API_KEY"]
-        );
+        assert_eq!(vars, ["OPENCODE_GO_API_KEY", "ZAI_API_KEY"]);
         for p in Provider::ALL {
             assert!(key_source(p).contains("API keys"), "{}", key_source(p));
         }
         assert_eq!(base_url_var(Provider::Zai), Some("ZAI_API_BASE"));
-        assert_eq!(base_url_var(Provider::ZaiCn), None);
+        assert_eq!(base_url_var(Provider::OpenCodeGo), None);
     }
 }
