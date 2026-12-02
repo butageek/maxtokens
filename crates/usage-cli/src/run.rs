@@ -92,6 +92,8 @@ fn watch(jobs: &[Job], json: bool, interval: Duration) -> i32 {
             if previous_lines > 0 {
                 print!("\x1b[{}A\x1b[J", previous_lines);
             }
+            // `table()` ends with a newline; the JSON does not. Normalize so the
+            // cursor-up count matches exactly what we print (never trim JSON).
             let mut text = if json {
                 serde_json::to_string_pretty(&readings).unwrap_or_default()
             } else {
@@ -101,7 +103,9 @@ fn watch(jobs: &[Job], json: bool, interval: Duration) -> i32 {
                     crate::format::table(&readings, now)
                 )
             };
-            text.pop();
+            if text.ends_with('\n') {
+                text.pop();
+            }
             previous_lines = text.chars().filter(|c| *c == '\n').count() + 1;
             println!("{text}");
             let _ = std::io::stdout().flush();

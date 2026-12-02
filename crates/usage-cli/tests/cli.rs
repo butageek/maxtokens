@@ -120,7 +120,9 @@ fn bad_input_is_a_usage_error() {
         "{err}"
     );
 
-    let out = run(&["--watch", "--interval", "1"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("interval"), "{:?}", stderr(&out));
+    for secs in ["1", "9"] {
+        let out = run(&["--watch", "--interval", secs]);
+        assert_eq!(out.status.code(), Some(2), "--interval {secs}");
+        assert!(stderr(&out).contains("interval"), "{:?}", stderr(&out));
+    }
 }

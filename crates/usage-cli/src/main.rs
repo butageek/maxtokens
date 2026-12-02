@@ -38,7 +38,7 @@ struct Cli {
     watch: bool,
 
     /// Poll interval in seconds for --watch
-    #[arg(short, long, default_value_t = 60, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(5..))]
+    #[arg(short, long, default_value_t = 60, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(usage_core::model::MIN_INTERVAL_SECS..))]
     interval: u64,
 
     /// Only query these providers (repeatable); default: every provider whose key variable is set
