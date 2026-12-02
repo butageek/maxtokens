@@ -1,0 +1,81 @@
+# Continuous integration: Rust gates on Ubuntu (fmt, clippy, tests — the Tauri
+# crate excepted: it needs webkit2gtk on Linux and is covered by the Windows
+# job), the UI build, and the tray app linted and tested on Windows (MSVC).
+#
+# Runs on pull requests, manual dispatch, and every push to main (this repo
+# lands directly on main; tags get the full validation via release.yml).
+
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --exclude maxtokens --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --workspace --exclude maxtokens
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI (type-checks, unit-tests and bundles the panel)
+        run: |
+          cd ui
+          npm ci
+          npm test
+          npm run build
+
+  app-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Build UI (the Tauri crate embeds ui/dist at compile time)
+        run: |
+          cd ui
+          npm ci
+          npm run build
+
+      - name: Clippy (superset of cargo check) for the tray app
+        run: cargo clippy -p maxtokens --all-targets -- -D warnings
+
+      - name: Unit tests for the tray app (host logic, no window)
+        run: cargo test -p maxtokens
