@@ -8,7 +8,14 @@
 #   release notes                   the body of the annotated tag
 #
 # No NSIS bundle and no tauri-action: a plain `cargo build --release` (the
-# app crate embeds ui/dist at compile time, so the UI is built first).
+# app crate embeds ui/dist at compile time, so the UI is built first), with
+# the MSVC CRT linked statically so the exe runs on machines without the
+# VC++ redistributable; tools/check_dll_imports.py refuses any other DLL
+# import (WebView2Loader.dll = a mingw build) before packaging.
+#
+# Packaging goes through Python's zipfile (tools/package.py): the `tar` that
+# `shell: bash` finds on a Windows runner is GNU tar, whose `-a` does not make
+# a zip. The archive is read back (testzip) before the release is published.
 #
 # The asset name pattern `maxtokens-<version>-win64.zip` is a contract with
 # tools/install.ps1 — rename it there too if it ever changes here.
@@ -70,16 +77,22 @@ jobs:
           npm test
           npm run build
 
-      - name: Build the tray app (MSVC)
+      - name: Build the tray app (MSVC, static CRT)
         run: cargo build --release -p maxtokens
+        env:
+          # User machines may lack the VC++ redistributable (VCRUNTIME140.dll).
+          RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: Refuse an exe that needs a DLL we do not ship
+        shell: bash
+        run: python tools/check_dll_imports.py target/release/maxtokens.exe
 
       - name: Package (zip + SHA256SUMS.txt + release notes)
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          mkdir -p dist/stage
-          cp target/release/maxtokens.exe LICENSE README.md dist/stage/
-          tar -a -cf "dist/maxtokens-${VER}-win64.zip" -C dist/stage .
+          mkdir -p dist
+          python tools/package.py target/release/maxtokens.exe "$VER" dist
           (cd dist && sha256sum "maxtokens-${VER}-win64.zip" > SHA256SUMS.txt)
           # Release notes = the annotated tag's message; a lightweight tag has
           # none, so fall back to a one-liner rather than an empty body.
@@ -99,9 +112,9 @@ jobs:
         run: |
           TAG="$GITHUB_REF_NAME"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG exists: refreshing its assets and notes"
+            echo "Release $TAG exists: refreshing its assets, notes and latest mark"
             gh release upload "$TAG" dist/maxtokens-*-win64.zip dist/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --notes-file dist/notes.md
+            gh release edit "$TAG" --notes-file dist/notes.md --latest
           else
             gh release create "$TAG" dist/maxtokens-*-win64.zip dist/SHA256SUMS.txt \
               --title "$TAG" --notes-file dist/notes.md --latest
