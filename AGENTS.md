@@ -17,7 +17,7 @@ macOS/Linux later.
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `keystore.rs` (`trait KeyStore`; env-first `resolve`; `MemoryStore` for tests; `CredentialStore` = the `keyring` crate behind the `keyring` feature, which only the app crate enables), `scheduler.rs` (one thread per provider, last good reading kept). |
 | CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. Env keys only. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands), `flyout.rs` (the flyout's rules — hover-open, leave-close, click toggle, focus — and its placement over the tray icon; no Tauri types, unit-tested) and `app.rs` (tray, the flyout window, events to the page, updater wiring). |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands), `flyout.rs` (the flyout's rules — hover-open, leave-close through a cursor watchdog, click toggle, focus — its placement over the tray icon and the watchdog's gate; no Tauri types, unit-tested) and `app.rs` (tray, the flyout window, the watchdog thread, events to the page, updater wiring). |
 | UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom`/`@tauri-apps/api` only. Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events; `src/data/flyout.ts` tells the shell what it needs to size, place and close the flyout. 13 px base, 4/8 px rhythm, hairlines not cards. `npm run build` → `ui/dist`. |
 
 ## Keys
@@ -57,13 +57,27 @@ Tauri type, and `app.rs` performs them:
   `set_focusable(false)` (so `show()` cannot activate it), focusable again
   right after, so a click inside focuses it. `set_focus()` is only ever
   called for a click — tao forces the foreground there.
-- **Leaving** both the icon and the panel closes it after 400 ms — unless the
-  user clicked it into focus (then it stays until Esc, a click outside —
-  `Focused(false)`, unless the cursor is on the icon, i.e. the click that
-  took the focus is the icon's own toggle — or the icon is clicked again) or
-  a text field has focus. The page reports pointer/editing state
-  (`panel_hover`); on window blur it releases the field so nothing stale
-  holds a later hover-open up.
+- **Leaving** both the icon and the panel closes it after 400 ms — unless it
+  has the foreground (the user clicked inside; then it stays until Esc, a
+  click outside — `Focused(false)`, unless the cursor is on the icon, i.e.
+  the click that took the focus is the icon's own toggle — or the icon is
+  clicked again) or a text field has focus (`panel_editing`; on window blur
+  the page releases the field so nothing stale holds a later hover-open up).
+- **The watchdog** decides "left": one thread (`app.rs` `start_watchdog`)
+  parks in `flyout::Gate` while the flyout is hidden and, shown, polls every
+  150 ms on the main thread — `GetCursorPos` against the panel's *outer*
+  rect (the hidden frame included: the page cannot see it, the hand can)
+  and the icon's, plus `GetForegroundWindow == hwnd` — into
+  `flyout::Flyout::poll`, the flyout's only clock (`left_at`, 400 ms). The
+  window's own signals have gaps the poll covers: a no-activate flyout never
+  has focus, so no blur ever says "clicked elsewhere"; the tray only
+  notices a leave after a *second* move on the icon (tray-icon arms its
+  leave timer on `Move`, not `Enter`), so a pointer that leaves after one
+  move was never announced — 0.3.0's flyout that stayed up; and tao's
+  `is_focused()` is the top-level HWND's Win32 focus, false the moment the
+  WebView2 child takes it, so it is not the focus truth. Esc, a click and
+  a focus loss still close at once (earlier than the poll). The page no
+  longer reports its pointer.
 - **Left-click toggles**: hidden → shown with focus; shown → hidden, however
   it was opened. Esc closes (`close_panel`); Alt+F4 hides to the tray
   (`CloseRequested`, one-line comment at the handler).
@@ -76,12 +90,22 @@ Tauri type, and `app.rs` performs them:
   compensated; without a rect (overflow area, Explorer restarting) the panel
   goes to the work area's bottom-right corner.
 - **Height fits the content**: the page measures itself (ResizeObserver,
-  `data/flyout.ts`) and calls `set_panel_height` (CSS px); the shell clamps
-  it to `[96, work area − 16]` on the icon's monitor. Past the work area the
-  page scrolls inside.
+  `data/flyout.ts`: the content, plus the surface's own hairline border) and
+  calls `set_panel_height` (CSS px); the shell clamps it to
+  `[96, work area − 16]` on the icon's monitor, asks for
+  `flyout::physical` = `ceil(css × scale)` px (a fractional scale never
+  leaves the page a third of a pixel short — a scrollbar), and reads the
+  client area back once (`set_client_size`), asking for any difference the
+  window library did not account for. Scrollbars are hidden in CSS
+  (`scrollbar-width: none`): a scrollbar is a sizing bug, not a feature —
+  0.3.0's was the un-counted 2 px border. Only a work area too small clips
+  the content; the views still scroll by wheel. Headless check:
+  `scrollHeight == clientHeight` of the active view at the reported height,
+  every view, light and dark.
 - **Mixed-DPI monitors**: `layout` moves first (Windows resizes the window
-  on `WM_DPICHANGED`, tao keeping its logical size), then sizes in logical
-  px, then re-measures the DPI-dependent frame and places exactly.
+  on `WM_DPICHANGED`, tao keeping its logical size), then sizes in physical
+  px for the icon monitor's scale, then re-measures the DPI-dependent frame
+  and places exactly.
 - **First run** (no key anywhere) opens it once, 700 ms after the tray is up
   (the empty state's **Add API key** is the path). The tray menu's Open, a
   second launch and the Start menu open it with focus.
@@ -124,9 +148,17 @@ No host smoke test: the first real run happens on a Windows machine with a
 CI-built artifact. Everything below the shell is unit-tested.
 
 The app crate's own tests (`cargo test -p maxtokens`: the flyout's state
-machine and placement, tray text, updater state machine, version compare, the
-reconfiguring host and its key tests over a fake transport) need the Windows
-job in CI — or a Linux box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
+machine — hover-open, the watchdog's poll and gate — and placement, tray
+text, updater state machine, version compare, the reconfiguring host and its
+key tests over a fake transport) need the Windows job in CI — or a Linux box
+with webkit2gtk. On Linux they still run in a **scratch crate**: a
+throwaway package whose `lib.rs` pulls `flyout.rs`, `host.rs` and
+`update.rs` in with `#[path = "<repo>/src-tauri/src/…"]`, depending on
+`usage-core` (the `keyring` feature), `chrono`, `serde` and `serde_json`;
+the host tests read `../../crates/usage-core/fixtures` relative to the
+crate, so mirror the layout (`<scratch>/crates/usage-core` copied in, the
+package at `<scratch>/x/src-tauri`, a `[workspace.package]` for the
+inherited fields). The PowerShell scripts have no runtime on the dev box
 either; on Linux they can be syntax-checked and dry-run with a portable
 `pwsh` (pass `-InstallDir` so everything stays in one folder). CI's Windows
 job parses both scripts (`Parser::ParseFile`, fail on errors) and lints the
@@ -143,9 +175,10 @@ and `get_keys` / `get_update_state`; after that the shell emits
 `refresh`, `set_key`, `remove_key`, `test_key` (one request on a blocking
 thread; a rejected key is an answer, not a failed command),
 `open_releases_page`, `check_for_updates`, `install_update`, and the
-flyout's three — `panel_hover` (pointer on the panel, a text field focused),
+flyout's three — `panel_editing` (a text field focused),
 `set_panel_height` (content height, CSS px), `close_panel` (Esc) — which
-`data/flyout.ts` drives. Keys travel one way: the page only ever learns
+`data/flyout.ts` drives. Where the pointer is, the shell's watchdog reads
+for itself. Keys travel one way: the page only ever learns
 *whether* one is saved (`KeyInfo`).
 
 Outside the shell the page invents nothing: plain `vite dev` says it runs

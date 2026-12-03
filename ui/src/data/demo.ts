@@ -60,7 +60,7 @@ const NAMES: Record<ProviderId, string> = {
   'opencode-go': 'OpenCode Go',
 }
 
-const CURRENT = '0.3.0'
+const CURRENT = '0.3.1'
 
 export function demoBackend(): Backend {
   const flags = hashFlags()
@@ -83,7 +83,7 @@ export function demoBackend(): Backend {
 
   const updateView = (): UpdateView =>
     flags.has('update')
-      ? { state: 'available', version: '0.4.0', current: CURRENT, status: 'v0.4.0 available (running v0.3.0)', install: ['Install update v0.4.0', true] }
+      ? { state: 'available', version: '0.4.0', current: CURRENT, status: `v0.4.0 available (running v${CURRENT})`, install: ['Install update v0.4.0', true] }
       : { state: 'up_to_date', version: null, current: CURRENT, status: `Up to date (v${CURRENT})`, install: null }
 
   return {

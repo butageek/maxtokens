@@ -20,6 +20,7 @@
 
   html {
     background: transparent;
+    overflow: hidden;
   }
 
   body {
@@ -39,9 +40,19 @@
     @apply outline-2 outline-offset-1 outline-slate-400;
   }
 
+  /* No scrollbars anywhere. The shell sizes the window to what the page
+     measures (data/flyout.ts), so a scrollbar is a sizing bug, not a
+     feature — and a classic one takes layout width, wrapping the text and
+     growing the content it was meant to serve. Only a work area too small
+     for the content clips it; the views still scroll, by wheel or touch. */
   * {
-    scrollbar-width: thin;
-    scrollbar-color: rgb(148 163 184 / 0.4) transparent;
+    scrollbar-width: none;
+  }
+
+  ::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
   }
 }
 
