@@ -9,7 +9,7 @@ direct to `main`, no PRs. Keep it an MVP.
 
 A system-tray app (Rust, Tauri 2) showing how much of each AI coding-plan
 quota is left and when it resets — OpenCode Go and z.ai GLM Coding Plan
-(`api.z.ai`, international only) at launch — in a small window and the tray,
+(`api.z.ai`, international only) at launch — in a tray flyout and its tooltip,
 plus a CLI (`maxtokens-cli --json`) with the same data. Windows first;
 macOS/Linux later.
 
@@ -17,8 +17,8 @@ macOS/Linux later.
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `keystore.rs` (`trait KeyStore`; env-first `resolve`; `MemoryStore` for tests; `CredentialStore` = the `keyring` crate behind the `keyring` feature, which only the app crate enables), `scheduler.rs` (one thread per provider, last good reading kept). |
 | CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. Env keys only. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands) and `app.rs` (tray, the window, events to the page, updater wiring). |
-| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom`/`@tauri-apps/api` only. Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events. `npm run build` → `ui/dist`. |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands), `flyout.rs` (the flyout's rules — hover-open, leave-close, click toggle, focus — and its placement over the tray icon; no Tauri types, unit-tested) and `app.rs` (tray, the flyout window, events to the page, updater wiring). |
+| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom`/`@tauri-apps/api` only. Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events; `src/data/flyout.ts` tells the shell what it needs to size, place and close the flyout. 13 px base, 4/8 px rhythm, hairlines not cards. `npm run build` → `ui/dist`. |
 
 ## Keys
 
@@ -29,12 +29,12 @@ Two sources, one order — environment first, then the OS credential store
   (api.z.ai; `ZAI_API_BASE` overrides the host). The China site
   (`open.bigmodel.cn`) is out of scope — international only. Windows:
   `setx ZAI_API_KEY <key>` then a new terminal. **The CLI reads these only.**
-- The app's settings view (gear in the header): paste a key, **Test** (one
-  request, nothing saved), **Save** → the OS credential store through the
+- The flyout's settings slide-over (gear in the header): paste a key, **Test**
+  (one request, nothing saved), **Save** → the OS credential store through the
   `keyring` crate (Windows Credential Manager; service `maxtokens`, account =
   provider id). `set_key` / `remove_key` rebuild the scheduler's jobs, so the
   new key is polled right away. A provider whose variable is set shows
-  "environment" with the field disabled, and `set_key` refuses it: the
+  an "environment" chip with the field gone, and `set_key` refuses it: the
   variable wins.
 
 The store is `usage-core`'s `keyring` feature — off by default (the CLI and
@@ -44,19 +44,54 @@ the Linux gates never compile it), on in `src-tauri/Cargo.toml`. Tests use
 a `%APPDATA%\maxtokens\config.toml` — it did not (only `advapi32.dll`, on the
 release gate's allowlist).
 
-## Window rules
+## Flyout rules
 
-`tauri.conf.json` makes the panel a real window: native title bar
-(`decorations: true`, minimize + close, no maximize), `resizable`, 420×640
-(min 340×420), centered the first time. `tauri-plugin-window-state`
-(SIZE | POSITION only) restores where the user left it from
-`%APPDATA%\com.butageek.maxtokens\.window-state.json` and saves it on exit.
-It opens on every launch (the empty state's **Add API key** is the first-run
-path); the close button **hides** it to the tray — the app keeps running, Quit
-is only in the tray menu (one-line comment at the `CloseRequested` handler).
-Tray left-click toggles it (hide only when it is the focused window, else
-show); the tray menu's Open, a second launch and the Start menu always show.
-The popover-era blur-hide is gone.
+The panel is a **flyout anchored to the tray icon**, not a window
+(`tauri.conf.json`: `decorations: false`, `transparent: true`, `shadow: true`,
+`alwaysOnTop`, `skipTaskbar`, not `resizable`, hidden on launch, 340 px wide).
+The page draws the rounded surface (CSS radius on `.flyout`, a hairline, 13 px
+type). `src-tauri/src/flyout.rs` holds the rules as a state machine with no
+Tauri type, and `app.rs` performs them:
+
+- **Hover** over the icon opens it after 250 ms *without focus*: shown while
+  `set_focusable(false)` (so `show()` cannot activate it), focusable again
+  right after, so a click inside focuses it. `set_focus()` is only ever
+  called for a click — tao forces the foreground there.
+- **Leaving** both the icon and the panel closes it after 400 ms — unless the
+  user clicked it into focus (then it stays until Esc, a click outside —
+  `Focused(false)`, unless the cursor is on the icon, i.e. the click that
+  took the focus is the icon's own toggle — or the icon is clicked again) or
+  a text field has focus. The page reports pointer/editing state
+  (`panel_hover`); on window blur it releases the field so nothing stale
+  holds a later hover-open up.
+- **Left-click toggles**: hidden → shown with focus; shown → hidden, however
+  it was opened. Esc closes (`close_panel`); Alt+F4 hides to the tray
+  (`CloseRequested`, one-line comment at the handler).
+- **Placement** (`flyout::place`, physical pixels): the icon's rect
+  (`TrayIcon::rect()`) picks the monitor (`monitor_from_point`, else the
+  primary), whose `work_area` the panel is clamped into — centred on the
+  icon, bottom 4 px above it; a left/right/top taskbar needs nothing more
+  since the work area stops at its edge. The hidden frame Windows keeps
+  around an undecorated window with a shadow (`outer − inner`) is
+  compensated; without a rect (overflow area, Explorer restarting) the panel
+  goes to the work area's bottom-right corner.
+- **Height fits the content**: the page measures itself (ResizeObserver,
+  `data/flyout.ts`) and calls `set_panel_height` (CSS px); the shell clamps
+  it to `[96, work area − 16]` on the icon's monitor. Past the work area the
+  page scrolls inside.
+- **Mixed-DPI monitors**: `layout` moves first (Windows resizes the window
+  on `WM_DPICHANGED`, tao keeping its logical size), then sizes in logical
+  px, then re-measures the DPI-dependent frame and places exactly.
+- **First run** (no key anywhere) opens it once, 700 ms after the tray is up
+  (the empty state's **Add API key** is the path). The tray menu's Open, a
+  second launch and the Start menu open it with focus.
+- **Tray menu**: Open · Check for updates · Install update vX (when pending) ·
+  a status line only while checking/installing/after a failure · Releases
+  page · Quit. No usage items — the flyout and the tooltip carry them.
+
+The window-state plugin went with the window: a flyout has nothing to
+remember. The popover-era blur-hide is gone too (focus loss closes a pinned
+flyout; hover-opened ones follow the pointer).
 
 ## Environment
 
@@ -88,9 +123,10 @@ npm ci && cd ui && npm ci && cd .. && npm run app:dev      # tray app (Windows)
 No host smoke test: the first real run happens on a Windows machine with a
 CI-built artifact. Everything below the shell is unit-tested.
 
-The app crate's own tests (`cargo test -p maxtokens`: tray text, updater
-state machine, version compare, the reconfiguring host and its key tests over
-a fake transport) need the Windows job in CI — or a Linux box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
+The app crate's own tests (`cargo test -p maxtokens`: the flyout's state
+machine and placement, tray text, updater state machine, version compare, the
+reconfiguring host and its key tests over a fake transport) need the Windows
+job in CI — or a Linux box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
 either; on Linux they can be syntax-checked and dry-run with a portable
 `pwsh` (pass `-InstallDir` so everything stays in one folder). CI's Windows
 job parses both scripts (`Parser::ParseFile`, fail on errors) and lints the
@@ -106,8 +142,11 @@ and `get_keys` / `get_update_state`; after that the shell emits
 `maxtokens:update` (the updater state) as Tauri events. The other commands:
 `refresh`, `set_key`, `remove_key`, `test_key` (one request on a blocking
 thread; a rejected key is an answer, not a failed command),
-`open_releases_page`, `check_for_updates`, `install_update`. Keys travel one
-way: the page only ever learns *whether* one is saved (`KeyInfo`).
+`open_releases_page`, `check_for_updates`, `install_update`, and the
+flyout's three — `panel_hover` (pointer on the panel, a text field focused),
+`set_panel_height` (content height, CSS px), `close_panel` (Esc) — which
+`data/flyout.ts` drives. Keys travel one way: the page only ever learns
+*whether* one is saved (`KeyInfo`).
 
 Outside the shell the page invents nothing: plain `vite dev` says it runs
 inside MaxTokens; `MAXTOKENS_DEMO=1 npm run dev` (in `ui/`) adds the mock
@@ -178,12 +217,12 @@ install unit and the official installer is the upgrader**; the tray app's
   log, which carries the reason. Installing is never automatic. "Releases
   page" opens the browser (`tauri-plugin-opener`).
 - **Clean stop of a tray app:** `CloseMainWindow` cannot reach one (the only
-  window is hidden, and hides again on close), and a force-killed tray app
-  leaves a ghost icon. So release builds register `tauri-plugin-single-instance`
+  window is a hidden flyout, and hides again on close), and a force-killed
+  tray app leaves a ghost icon. So release builds register `tauri-plugin-single-instance`
   (debug builds do not, so a running installed MaxTokens never swallows
   `npm run app:dev`): a second launch hands its argv to the running instance
   and exits — `maxtokens.exe --quit` makes it quit like the tray's Quit, anything
-  else (Start menu) shows the panel. The installer and uninstaller send
+  else (Start menu) opens the flyout. The installer and uninstaller send
   `--quit` first, terminate after a 5 s grace period (`-Force` skips the wait).
 - **Script gotchas** (linkport's, still true here): GUI-subsystem exes need
   `Start-Process`, not the call operator; `Write-Host` lands on stdout when

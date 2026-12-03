@@ -2,17 +2,18 @@
 
 > See your limits before you hit them.
 
-MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left and when it resets — the 5-hour, weekly and monthly windows, the shared allowance pools, and the pace you are burning through them — in one glance from its window or the tray.
+MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left and when it resets — the 5-hour, weekly and monthly windows, the shared allowance pools, and the pace you are burning through them — in one glance from its tray flyout or tooltip.
 
 Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`) and OpenCode Go, with more adapters to follow.
 
 ## Status
 
-Installable on Windows via the one-liner below once a release is tagged (`vX.Y.Z` → `maxtokens-<version>-win64.zip`), and the tray app checks for newer releases itself. `cargo test` covers the parsers, the scheduler, the key storage and the tray text; CI builds and lints the tray app on Windows. Notifications and autostart are planned, not built.
+Installable on Windows via the one-liner below once a release is tagged (`vX.Y.Z` → `maxtokens-<version>-win64.zip`), and the tray app checks for newer releases itself. `cargo test` covers the parsers, the scheduler, the key storage, the tray text and the flyout's rules and placement; CI builds and lints the tray app on Windows. Notifications and autostart are planned, not built.
 
-## The window
+## The flyout
 
-MaxTokens opens a small, resizable window with the native title bar: one card per provider — each quota window as a labelled bar with what is left and a reset countdown, errors inline, a marker when a reading is stale — or, before any key is set, a one-click **Add API key**. It remembers where you left it and how big you made it. Closing the window only hides it to the tray (the app keeps polling; the tray menu's **Quit** is what ends it); a left-click on the tray icon shows or hides it, and the tray tooltip and menu carry the same numbers. Dark or light follows Windows.
+MaxTokens lives in the tray. Rest the pointer on the icon and a slim flyout opens just above it — one line per quota window (label, thin bar, % left, when it resets), a provider per block with its plan and how fresh the reading is — and closes by itself once you move away; a left-click pins it until you dismiss it (Esc, a click outside, or the icon again). It never takes a taskbar slot, and a hover-open never steals focus from what you were doing: clicking inside the flyout focuses it. The gear slides settings over the readings — API keys (paste, **Test**, **Save**) and updates — without leaving the flyout; the tray menu stays minimal (Open, updates, Releases page, Quit) and the tooltip carries the same numbers. Before any key is set the flyout opens once on launch with a one-click **Add API key**. Dark or light follows Windows.
+
 ## Install (Windows, no admin)
 
 In PowerShell 7:
@@ -21,7 +22,7 @@ In PowerShell 7:
 irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 | iex
 ```
 
-Downloads the latest release, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\MaxTokens`, adds a Start Menu shortcut and starts MaxTokens — its window opens, and the tray icon is there too. Nothing is written outside your profile.
+Downloads the latest release, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\MaxTokens`, adds a Start Menu shortcut and starts MaxTokens — its tray icon appears and the flyout opens with **Add API key** (the first run only). Nothing is written outside your profile.
 
 **Upgrade: the same command.** It replaces the exe in place, closing the running MaxTokens first. The tray menu also offers **Install update vX.Y.Z** when a newer release exists; that runs the same installer.
 
@@ -41,11 +42,11 @@ powershell -c "irm https://raw.githubusercontent.com/butageek/maxtokens/main/too
 
 Options — `-Version X.Y.Z`, `-DownloadUrl <https url>`, `-InstallDir <dir>`, `-AddToPath`, `-Force`, `-NoLaunch`, `-SkipChecksum` — are documented at the top of [`tools/install.ps1`](tools/install.ps1).
 
-Then add your API keys — in the app: open MaxTokens (tray icon → **Open MaxTokens**), click the gear and paste a key under **Settings → API keys** (**Test** checks it with one request, **Save** keeps it). Saved keys live in Windows Credential Manager (service `maxtokens`), never in a file. Environment variables still work and take precedence when set: `setx ZAI_API_KEY <key>` and/or `setx OPENCODE_GO_API_KEY <key>`, then start MaxTokens from a new terminal.
+Then add your API keys — in the app: open the flyout (hover or left-click the tray icon), click the gear and paste a key under **Settings → API keys** (**Test** checks it with one request, **Save** keeps it). Saved keys live in Windows Credential Manager (service `maxtokens`), never in a file. Environment variables still work and take precedence when set: `setx ZAI_API_KEY <key>` and/or `setx OPENCODE_GO_API_KEY <key>`, then start MaxTokens from a new terminal.
 ## Design notes
 
 - Rust core with one provider adapter per service, each parser tested from saved JSON fixtures — the part that rots when providers change their APIs is the part that is cheapest to test.
-- Tauri 2 shell: tray + a real window that closes to the tray; notifications and autostart are planned, not built. Updates: a `releases/latest` check and the official installer as the upgrader, from the tray menu or Settings → Updates (see [AGENTS.md](AGENTS.md)).
+- Tauri 2 shell: tray + a flyout anchored to the icon (hover to peek, click to pin; `src-tauri/src/flyout.rs` holds the rules and the placement maths, unit-tested); notifications and autostart are planned, not built. Updates: a `releases/latest` check and the official installer as the upgrader, from the tray menu or the flyout's Settings → Updates (see [AGENTS.md](AGENTS.md)).
 - Vite + React + TypeScript + Tailwind UI, talking to Rust through typed commands (`ui/src/ipc.ts`): `get_usage` on load, then `maxtokens:usage` / `maxtokens:update` events.
 - A CLI (`maxtokens-cli --json` / `--watch`) exposes the same data for terminals and automations.
 
@@ -60,11 +61,11 @@ cargo run -p usage-cli -- --json             # maxtokens-cli: Usage[] for every 
 
 # Panel UI
 cd ui && npm ci && npm test && npm run build   # outputs ui/dist
-MAXTOKENS_DEMO=1 npm run dev                  # panel alone with demo data (#empty, #settings in the URL)
+MAXTOKENS_DEMO=1 npm run dev                  # panel alone with demo data (#empty, #env, #update, #settings in the URL)
 
 # Tray app (Windows; on Linux only the cross-target check works)
 cargo check --target x86_64-pc-windows-gnu -p maxtokens
-npm ci && cd ui && npm ci && cd .. && npm run app:dev   # tray app with a live-reloading window
+npm ci && cd ui && npm ci && cd .. && npm run app:dev   # tray app with a live-reloading flyout
 npx tauri build --no-bundle             # target/release/maxtokens.exe — what the release zip holds (not a plain
                                         # cargo build: that leaves the app in dev mode, loading localhost:5173)
 ```
