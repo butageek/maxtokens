@@ -62,7 +62,8 @@ cd ui && npm ci && npm run build             # outputs ui/dist
 # Tray app (Windows; on Linux only the cross-target check works)
 cargo check --target x86_64-pc-windows-gnu -p maxtokens
 npm ci && cd ui && npm ci && cd .. && npm run app:dev   # tray app with a live-reloading panel
-cargo build --release -p maxtokens           # target/release/maxtokens.exe — what the release zip holds
+npx tauri build --no-bundle             # target/release/maxtokens.exe — what the release zip holds (not a plain
+                                        # cargo build: that leaves the app in dev mode, loading localhost:5173)
 ```
 
 Providers: `opencode-go`, `zai` (api.z.ai; `ZAI_API_BASE` overrides the host). Set `OPENCODE_GO_API_KEY` and/or `ZAI_API_KEY` before running.

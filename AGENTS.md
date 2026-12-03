@@ -97,7 +97,11 @@ install unit and the official installer is the upgrader**; the tray app's
   `maxtokens-<version>-win64.zip` (the exe + LICENSE + README),
   `SHA256SUMS.txt` and the notes. It fails when the tag does not equal the
   workspace version, and is idempotent on a re-pushed tag. No NSIS, no
-  `tauri-action`: a plain `cargo build --release -p maxtokens`.
+  `tauri-action`: the exe is built with `npx tauri build --no-bundle`
+  (root `npm ci` first) — **never a plain `cargo build`**, which leaves
+  the `tauri` crate in dev mode so the panel loads `localhost:5173` instead
+  of the embedded `ui/dist` (v0.1.0's "localhost refused to connect"); the
+  job greps the exe for the UI's hashed asset name to catch a repeat.
 - **Install / upgrade** (PowerShell 7, no admin, `%LOCALAPPDATA%\MaxTokens`,
   Start Menu shortcut, starts the app):
   `irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 | iex`

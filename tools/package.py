@@ -36,7 +36,7 @@ def main(argv: list) -> int:
     ]
     for _, path in members:
         if not path.is_file():
-            print(f"FAIL: {path} is missing (run from the repo root, after cargo build)")
+            print(f"FAIL: {path} is missing (run from the repo root, after the build)")
             return 1
 
     out_dir.mkdir(parents=True, exist_ok=True)

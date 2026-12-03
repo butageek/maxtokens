@@ -11,11 +11,14 @@
 # (it re-fetches the tag as +<commit>:refs/tags/<tag>), so the notes step
 # fetches the tag object back by name and refuses anything but an annotated tag.
 #
-# No NSIS bundle and no tauri-action: a plain `cargo build --release` (the
-# app crate embeds ui/dist at compile time, so the UI is built first), with
-# the MSVC CRT linked statically so the exe runs on machines without the
-# VC++ redistributable; tools/check_dll_imports.py refuses any other DLL
-# import (WebView2Loader.dll = a mingw build) before packaging.
+# No NSIS bundle and no tauri-action: the Tauri CLI builds the exe
+# (`npx tauri build --no-bundle`, which runs cargo with the `custom-protocol`
+# feature so the crate embeds ui/dist — a plain `cargo build --release`
+# leaves the crate in dev mode and the panel then tries localhost:5173, the
+# v0.1.0 bug), with the MSVC CRT linked statically so the exe runs on
+# machines without the VC++ redistributable; a grep for the UI's asset name
+# proves the panel is inside the exe, and tools/check_dll_imports.py refuses
+# any other DLL import (WebView2Loader.dll = a mingw build) before packaging.
 #
 # Packaging goes through Python's zipfile (tools/package.py): the `tar` that
 # `shell: bash` finds on a Windows runner is GNU tar, whose `-a` does not make
@@ -56,7 +59,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          # Two npm projects: the root holds @tauri-apps/cli, ui/ is the panel.
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       - name: Verify the tag matches the workspace version
         shell: bash
@@ -112,11 +118,45 @@ jobs:
           npm test
           npm run build
 
-      - name: Build the tray app (MSVC, static CRT)
-        run: cargo build --release -p maxtokens
+      # The Tauri CLI, not a plain cargo build: it compiles the `tauri` crate
+      # with its `custom-protocol` feature, which is what makes the app embed
+      # ui/dist and load it. Without it the crate is in dev mode and the panel
+      # loads build.devUrl (http://localhost:5173) — the v0.1.0 exe showed
+      # "localhost refused to connect" on every machine but a dev box.
+      # --no-bundle skips the NSIS installer (the portable exe is the install
+      # unit); the exe lands in target/release/maxtokens.exe. The CLI runs
+      # beforeBuildCommand itself (npm run build in ui/).
+      - name: Build the tray app (Tauri CLI, MSVC, static CRT)
+        shell: bash
+        run: |
+          npm ci
+          npx tauri build --no-bundle
         env:
           # User machines may lack the VC++ redistributable (VCRUNTIME140.dll).
           RUSTFLAGS: -C target-feature=+crt-static
+
+      # The panel is embedded as assets keyed by their path in ui/dist. A dev
+      # mode build embeds nothing, so the built asset's hashed name (read from
+      # ui/dist/index.html — it changes with every UI change) can only be in
+      # the exe if the UI is. The file contents are brotli-compressed, so the
+      # HTML itself is not greppable; the key is.
+      - name: Refuse an exe that does not embed the UI (dev mode)
+        shell: bash
+        run: |
+          ASSET="$(sed -n 's/.*src="\.\/assets\/\([^"]*\.js\)".*/\1/p' ui/dist/index.html)"
+          if [ -z "$ASSET" ]; then
+            echo "No bundled script found in ui/dist/index.html — did the UI build?" >&2
+            exit 1
+          fi
+          echo "UI entry asset: $ASSET"
+          COUNT="$(grep -a -c -F -- "assets/$ASSET" target/release/maxtokens.exe || true)"
+          if [ "${COUNT:-0}" -lt 1 ]; then
+            echo "target/release/maxtokens.exe does not embed the UI (assets/$ASSET not found)." >&2
+            echo "the exe does not embed the UI — was it built with the Tauri CLI?" >&2
+            echo "A plain cargo build leaves tauri in dev mode: the panel loads localhost:5173." >&2
+            exit 1
+          fi
+          echo "The exe embeds the UI ($COUNT match)"
 
       - name: Refuse an exe that needs a DLL we do not ship
         shell: bash
