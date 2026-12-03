@@ -1,28 +1,32 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
-//! menu, one real window (native title bar, resizable, position and size
-//! remembered; closed to the tray), a thread that pushes new readings into
-//! the page, the commands the page calls ([`commands`]), and the in-app
-//! updater's wiring (checks and installs run off the UI thread; the menu
-//! follows [`update::State`]).
+//! minimal menu, the flyout that hangs over the icon ([`flyout`] holds the
+//! rules and the maths, this file performs them), a thread that pushes new
+//! readings into the page, the commands the page calls ([`commands`]), and
+//! the in-app updater's wiring (checks and installs run off the UI thread;
+//! the menu follows [`update::State`]).
 //!
 //! Rust → UI bridge: whenever the readings move we emit `maxtokens:usage`
 //! with a [`Snapshot`]; the page asks for the same on load (`get_usage`) and
 //! follows the updater through `maxtokens:update`. `ui/src/ipc.ts` is the
-//! typed other end.
+//! typed other end. The page tells the shell three things about itself:
+//! where the pointer is and whether a text field has focus (`panel_hover`),
+//! how tall its content is (`set_panel_height`) and that Esc was pressed
+//! (`close_panel`).
 //!
 //! Later: autostart (`tauri-plugin-autostart`), notifications when a window
 //! hits its limit.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_window_state::StateFlags;
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, WindowEvent,
+};
 use usage_core::keystore::CredentialStore;
-use usage_core::model::Usage;
 
 use crate::commands::{self, Snapshot};
+use crate::flyout::{self, Action, Flyout, Rect, Step};
 use crate::host::{menu_lines, Host, UI_TICK};
 use crate::update::{self, State, Updater};
 
@@ -33,11 +37,21 @@ pub const USAGE_EVENT: &str = "maxtokens:usage";
 pub const UPDATE_EVENT: &str = "maxtokens:update";
 /// Embedded from `assets/` (see `tools/gen_icon.py`).
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/tray.png");
+/// The panel's height until the page has laid out and said how tall it is.
+const FIRST_HEIGHT: f64 = 320.0;
+/// First run (no key anywhere): open the flyout this long after the tray is
+/// up — its rect is not known the moment the icon appears.
+const FIRST_RUN_DELAY: Duration = Duration::from_millis(700);
 
 pub struct Shell {
     pub host: Arc<Host>,
     pub updates: Arc<Updater>,
     pub tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
+    /// The flyout's state machine (`flyout.rs`); moved on the main thread
+    /// only (event handlers, commands, timer callbacks).
+    pub flyout: Mutex<Flyout>,
+    /// The content height the page asked for, logical px ([`commands::set_panel_height`]).
+    pub height: Mutex<f64>,
     /// The readings last sent to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
     /// reading is.
@@ -54,7 +68,7 @@ pub fn run() {
     #[cfg_attr(debug_assertions, allow(unused_mut))]
     let mut builder = tauri::Builder::default();
     // Release builds only (the installed app): a second launch reaches the
-    // running instance — Start menu → show the window, `--quit` → quit, which
+    // running instance — Start menu → open the flyout, `--quit` → quit, which
     // is how tools/install.ps1 closes MaxTokens cleanly. Debug builds skip it
     // so a running installed MaxTokens never swallows `npm run app:dev`.
     #[cfg(not(debug_assertions))]
@@ -65,14 +79,6 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_opener::init())
-        // The window is a real window: where the user left it, as big as they
-        // made it. Visibility is not restored — the window opens on every
-        // launch (tauri.conf.json), and closing it only hides it to the tray.
-        .plugin(
-            tauri_plugin_window_state::Builder::new()
-                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION)
-                .build(),
-        )
         .invoke_handler(tauri::generate_handler![
             commands::get_usage,
             commands::refresh,
@@ -84,11 +90,16 @@ pub fn run() {
             commands::check_for_updates,
             commands::get_update_state,
             commands::install_update,
+            commands::panel_hover,
+            commands::set_panel_height,
+            commands::close_panel,
         ])
         .manage(Shell {
             host,
             updates,
             tray: Mutex::new(None),
+            flyout: Mutex::new(Flyout::default()),
+            height: Mutex::new(FIRST_HEIGHT),
             pushed: Mutex::new(None),
         })
         .setup(|app| {
@@ -97,20 +108,14 @@ pub fn run() {
             let updates = Arc::clone(&shell.updates);
 
             let icon = tauri::image::Image::from_bytes(TRAY_ICON)?;
-            let menu = build_menu(
-                app.handle(),
-                &host.readings(),
-                host.startup_error.as_deref(),
-                &updates.state(),
-            )?;
+            let menu = build_menu(app.handle(), &updates.state())?;
             let tray = TrayIconBuilder::with_id("main")
                 .icon(icon)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip(host_tooltip(&host))
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "toggle" => show_panel(app),
-                    "refresh" => refresh(app),
+                    "open" => with_flyout(app, Flyout::open),
                     "check-updates" => {
                         update::check_in_background(&app.state::<Shell>().updates);
                     }
@@ -129,25 +134,43 @@ pub fn run() {
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        toggle_panel(tray.app_handle());
+                    let app = tray.app_handle();
+                    match event {
+                        TrayIconEvent::Enter { .. } => with_flyout(app, Flyout::tray_enter),
+                        TrayIconEvent::Leave { .. } => with_flyout(app, Flyout::tray_leave),
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } => with_flyout(app, Flyout::tray_click),
+                        _ => {}
                     }
                 })
                 .build(app)?;
             *app.state::<Shell>().tray.lock().unwrap() = Some(tray);
 
-            // The window (tauri.conf.json: centered the first time, the
-            // window-state plugin restores it afterwards) opens on launch and
-            // asks for the readings itself; the loop below keeps them fresh.
+            // The panel (tauri.conf.json: hidden, no decorations, on top,
+            // never in the taskbar) is placed and shown by `show_panel`;
+            // it asks for the readings itself and the loop below keeps them fresh.
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("maxtokens-ui".into())
                 .spawn(move || ui_loop(handle, host, updates))?;
+
+            // First run — no key in the environment or the store: bring the
+            // flyout up once so **Add API key** is one click away, as the
+            // window used to be on every launch.
+            if app.state::<Shell>().host.readings().is_empty() {
+                let handle = app.handle().clone();
+                std::thread::Builder::new()
+                    .name("maxtokens-first-run".into())
+                    .spawn(move || {
+                        std::thread::sleep(FIRST_RUN_DELAY);
+                        let handle2 = handle.clone();
+                        let _ =
+                            handle.run_on_main_thread(move || with_flyout(&handle2, Flyout::open));
+                    })?;
+            }
 
             if update::CHECK_UPDATES {
                 let updates = Arc::clone(&app.state::<Shell>().updates);
@@ -160,16 +183,30 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| match event {
-            // The close button hides the window to the tray: the app keeps
-            // running (the tray icon and its menu stay), and Quit — only from
-            // the tray menu — is what ends it. See the window's one-line note
-            // in AGENTS.md "Window rules".
-            WindowEvent::CloseRequested { api, .. } if window.label() == PANEL => {
-                api.prevent_close();
-                let _ = window.hide();
+        .on_window_event(|window, event| {
+            if window.label() != PANEL {
+                return;
             }
-            _ => {}
+            let app = window.app_handle();
+            match event {
+                // No close button (decorations: false), but Alt+F4 while the
+                // flyout has focus lands here: hide it to the tray, the app
+                // keeps running (Quit is only in the tray menu).
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    with_flyout(app, Flyout::dismiss);
+                }
+                // The user clicked inside (a hover-open takes no focus):
+                // from now on the flyout stays until dismissed.
+                WindowEvent::Focused(true) => with_flyout(app, Flyout::focus_gained),
+                // A click outside, Alt-Tab: close — unless the cursor is on
+                // the tray icon, i.e. the click that took the focus is the
+                // icon's own and its toggle is about to decide.
+                WindowEvent::Focused(false) => {
+                    with_flyout(app, |f| f.focus_lost(cursor_on_icon(app)))
+                }
+                _ => {}
+            }
         })
         .build(tauri::generate_context!())
         .expect("error while building the MaxTokens app")
@@ -181,17 +218,10 @@ fn host_tooltip(host: &Host) -> String {
     crate::host::tooltip(&host.readings(), startup_error.as_deref())
 }
 
-fn build_menu(
-    app: &AppHandle<Rtauri>,
-    readings: &[Usage],
-    startup_error: Option<&str>,
-    update: &State,
-) -> tauri::Result<tauri::menu::Menu<Rtauri>> {
+fn build_menu(app: &AppHandle<Rtauri>, update: &State) -> tauri::Result<tauri::menu::Menu<Rtauri>> {
+    use tauri::menu::{MenuBuilder, MenuItem};
     let mut menu = MenuBuilder::new(app);
-    for (index, line) in menu_lines(readings, startup_error, update)
-        .into_iter()
-        .enumerate()
-    {
+    for (index, line) in menu_lines(update).into_iter().enumerate() {
         if line.text == "─" {
             menu = menu.separator();
         } else if line.id.is_empty() {
@@ -216,51 +246,221 @@ fn build_menu(
     menu.build()
 }
 
-/// Brings the window up and to the front, however it was left (hidden behind
-/// the tray, minimized, behind another window). Never hides it.
-fn show_panel(app: &AppHandle<Rtauri>) {
-    if let Some(panel) = app.get_webview_window(PANEL) {
-        let _ = panel.unminimize();
-        let _ = panel.show();
-        let _ = panel.set_focus();
-        // The page may have (re)loaded while hidden: always push on show.
-        push_readings(app, true);
+// -------------------------------------------------------------- flyout ----
+
+/// Moves the flyout's state machine with `f` and does what the resulting
+/// [`Step`] says: show (with or without focus), hide, arm a timer.
+fn with_flyout(app: &AppHandle<Rtauri>, f: impl FnOnce(&mut Flyout) -> Step) {
+    let step = {
+        let shell = app.state::<Shell>();
+        let mut flyout = shell.flyout.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut flyout)
+    };
+    perform(app, step);
+}
+
+fn perform(app: &AppHandle<Rtauri>, step: Step) {
+    match step.action {
+        Action::Show { focus } => show_panel(app, focus),
+        Action::Hide => {
+            if let Some(panel) = app.get_webview_window(PANEL) {
+                let _ = panel.hide();
+            }
+        }
+        Action::Nothing => {}
+    }
+    if let Some(armed) = step.timer {
+        arm(app, armed);
     }
 }
 
-/// Tray left-click: hide the window when it is the one in front, otherwise
-/// show it (a click should never make a window that is behind others vanish).
-fn toggle_panel(app: &AppHandle<Rtauri>) {
-    if let Some(panel) = app.get_webview_window(PANEL) {
-        if panel.is_visible().unwrap_or(false) && panel.is_focused().unwrap_or(true) {
-            let _ = panel.hide();
-        } else {
-            show_panel(app);
-        }
+/// Fires an armed timer on the main thread after its delay; the state
+/// machine ignores a timer whose ticket is no longer the one armed. The wait
+/// runs on Tauri's blocking pool (its threads are reused), not the UI thread.
+fn arm(app: &AppHandle<Rtauri>, armed: flyout::Armed) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(armed.after);
+        let handle2 = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let on_icon = cursor_on_icon(&handle2);
+            with_flyout(&handle2, |f| f.fired(armed.timer, armed.ticket, on_icon))
+        });
+    });
+}
+
+/// Brings the flyout up over the tray icon. `focus` only for a click: a
+/// hover-open shows the window while it cannot be activated — otherwise
+/// `show()` (SW_SHOW) would pull the foreground away from the application
+/// the user is working in — and makes it focusable again right after, so
+/// clicking inside focuses it as any window.
+fn show_panel(app: &AppHandle<Rtauri>, focus: bool) {
+    let Some(panel) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    layout(app, &panel);
+    if focus {
+        let _ = panel.show();
+        let _ = panel.set_focus();
+    } else {
+        let _ = panel.set_focusable(false);
+        let _ = panel.show();
+        let _ = panel.set_focusable(true);
+    }
+    // The page may have (re)loaded while hidden: always push on show.
+    push_readings(app, true);
+}
+
+/// Sizes the panel to the height the page asked for (within the work area)
+/// and places its client area over the tray icon, on the monitor holding
+/// it: `flyout::place`.
+///
+/// Order matters on a multi-monitor box with mixed scale factors: the move
+/// comes first, since crossing to a monitor with another DPI makes Windows
+/// resize the window (`WM_DPICHANGED`; tao keeps its *logical* size) — and
+/// the size is set in logical px after that, so it is right whether the DPI
+/// change lands on the move or only when the window is shown. The hidden
+/// frame around the client area scales with the DPI too, so it is measured
+/// where the window is now and the final position is computed with it.
+fn layout(app: &AppHandle<Rtauri>, panel: &tauri::WebviewWindow<Rtauri>) {
+    let shell = app.state::<Shell>();
+    let requested = *shell.height.lock().unwrap_or_else(|e| e.into_inner());
+    let icon = icon_rect(app);
+    let monitor = monitor_of_icon(app, icon);
+    let scale = monitor
+        .as_ref()
+        .map(Monitor::scale_factor)
+        .or_else(|| panel.scale_factor().ok())
+        .unwrap_or(1.0);
+    let work = work_area(monitor.as_ref());
+    let height = flyout::fit_height(requested, work.h, scale);
+    let size = (flyout::WIDTH, height);
+    let physical = (
+        (flyout::WIDTH * scale).round() as i32,
+        (height * scale).round() as i32,
+    );
+    let gap = (f64::from(flyout::GAP) * scale).round() as i32;
+
+    let at = |frame: flyout::Frame| {
+        let (x, y) = flyout::place(icon, work, physical, frame, gap);
+        PhysicalPosition::new(x, y)
+    };
+    let _ = panel.set_position(at(frame_of(panel)));
+    let _ = panel.set_size(LogicalSize::new(size.0, size.1));
+    let _ = panel.set_position(at(frame_of(panel)));
+}
+
+/// The hidden frame Windows keeps around an undecorated window with a
+/// shadow: the client area sits this far into the outer rect
+/// (`inner − outer`), and it scales with the window's DPI.
+fn frame_of(panel: &tauri::WebviewWindow<Rtauri>) -> flyout::Frame {
+    match (panel.inner_position(), panel.outer_position()) {
+        (Ok(inner), Ok(outer)) => flyout::Frame {
+            left: inner.x - outer.x,
+            top: inner.y - outer.y,
+        },
+        _ => flyout::Frame::default(),
+    }
+}
+
+/// The tray icon's rect, when Explorer will say (it is hidden in the
+/// overflow area, or restarting, otherwise). Physical pixels; a logical rect
+/// (not what the tray reports) is taken at face value.
+fn icon_rect(app: &AppHandle<Rtauri>) -> Option<Rect> {
+    let shell = app.state::<Shell>();
+    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
+    let rect = tray.as_ref()?.rect().ok()??;
+    // `to_physical` is the identity on a physical rect and scales a logical one.
+    let position: PhysicalPosition<i32> = rect.position.to_physical(1.0);
+    let size: PhysicalSize<u32> = rect.size.to_physical(1.0);
+    (size.width > 0 && size.height > 0).then_some(Rect {
+        x: position.x,
+        y: position.y,
+        w: size.width as i32,
+        h: size.height as i32,
+    })
+}
+
+/// The monitor holding the tray icon (its centre), else the primary one.
+fn monitor_of_icon(app: &AppHandle<Rtauri>, icon: Option<Rect>) -> Option<Monitor> {
+    let point = icon.map(|r| (f64::from(r.center_x()), f64::from(r.center_y())));
+    point
+        .and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
+/// The work area (screen minus taskbar) of `monitor`; a 1080p guess without.
+fn work_area(monitor: Option<&Monitor>) -> Rect {
+    monitor
+        .map(|m| {
+            let area = m.work_area();
+            Rect {
+                x: area.position.x,
+                y: area.position.y,
+                w: area.size.width as i32,
+                h: area.size.height as i32,
+            }
+        })
+        .unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        })
+}
+
+/// Whether the cursor is on the tray icon right now.
+fn cursor_on_icon(app: &AppHandle<Rtauri>) -> bool {
+    match (icon_rect(app), app.cursor_position()) {
+        (Some(rect), Ok(cursor)) => rect.contains(cursor.x, cursor.y),
+        _ => false,
     }
 }
 
 /// A second launch of a release build (single-instance plugin): the new
 /// process hands its arguments to us and exits. `--quit` is the installer's
 /// and uninstaller's clean stop — the tray's own Quit, icon removed; anything
-/// else (Start menu, a second click on the exe) brings the window up.
+/// else (Start menu, a second click on the exe) opens the flyout.
 #[cfg(not(debug_assertions))]
 fn second_launch(app: &AppHandle<Rtauri>, args: &[String]) {
     if args.iter().any(|arg| arg == "--quit") {
         app.exit(0);
     } else {
-        show_panel(app);
+        with_flyout(app, Flyout::open);
     }
 }
 
-fn refresh(app: &AppHandle<Rtauri>) {
-    let shell = app.state::<Shell>();
-    shell.host.refresh();
-    push_readings(app, true);
+/// The page's `panel_hover`: pointer on the panel, a text field focused.
+/// The cursor's real position (on the icon or not) goes with it — the tray
+/// only notices a leave after a second move on the icon.
+pub(crate) fn panel_hover(app: &AppHandle<Rtauri>, inside: bool, editing: bool) {
+    let on_icon = cursor_on_icon(app);
+    with_flyout(app, |f| f.panel_hover(inside, editing, on_icon));
 }
 
-/// Watches the scheduler and the updater; sends changed readings to the page
-/// and rebuilds the tray menu when either moved.
+/// The page's `set_panel_height`: how tall its content is (logical px).
+/// Applied the next time the flyout is placed — or now, while it is up.
+pub(crate) fn set_panel_height(app: &AppHandle<Rtauri>, height: f64) {
+    let shell = app.state::<Shell>();
+    *shell.height.lock().unwrap_or_else(|e| e.into_inner()) = height.max(0.0);
+    if !shell
+        .flyout
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_visible()
+    {
+        return;
+    }
+    if let Some(panel) = app.get_webview_window(PANEL) {
+        layout(app, &panel);
+    }
+}
+
+/// The page's `close_panel` (Esc).
+pub(crate) fn close_panel(app: &AppHandle<Rtauri>) {
+    with_flyout(app, Flyout::dismiss);
+}
+
 fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {
     // `None` forces one rebuild: the startup check may land while we run,
     // and with no provider keys the readings never change.
@@ -272,31 +472,34 @@ fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {
         if moved {
             revision = Some(current);
             let _ = app.emit(UPDATE_EVENT, update::view(&updates.state()));
+            rebuild_menu(&app, &updates);
         }
-        if changed || moved {
-            rebuild_menu(&app, &host, &updates);
+        if changed {
+            set_tooltip(&app, &host);
         }
         std::thread::sleep(UI_TICK);
     }
 }
 
-fn rebuild_menu(app: &AppHandle<Rtauri>, host: &Host, updates: &Updater) {
+fn rebuild_menu(app: &AppHandle<Rtauri>, updates: &Updater) {
     let shell = app.state::<Shell>();
-    let tray = shell.tray.lock().unwrap();
+    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
     let Some(tray) = tray.as_ref() else {
         return;
     };
-    let _ = tray.set_tooltip(Some(host_tooltip(host)));
-    match build_menu(
-        app,
-        &host.readings(),
-        host.startup_error.as_deref(),
-        &updates.state(),
-    ) {
+    match build_menu(app, &updates.state()) {
         Ok(menu) => {
             let _ = tray.set_menu(Some(menu));
         }
         Err(e) => eprintln!("maxtokens: rebuilding the tray menu failed: {e}"),
+    }
+}
+
+fn set_tooltip(app: &AppHandle<Rtauri>, host: &Host) {
+    let shell = app.state::<Shell>();
+    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(tray) = tray.as_ref() {
+        let _ = tray.set_tooltip(Some(host_tooltip(host)));
     }
 }
 
@@ -306,7 +509,7 @@ pub(crate) fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> bool {
     let shell = app.state::<Shell>();
     let snapshot = commands::snapshot(&shell.host);
     {
-        let mut pushed = shell.pushed.lock().unwrap();
+        let mut pushed = shell.pushed.lock().unwrap_or_else(|e| e.into_inner());
         if !force && pushed.as_ref() == Some(&snapshot) {
             return false;
         }

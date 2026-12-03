@@ -1,4 +1,4 @@
-//! The commands the window's page calls (`ui/src/ipc.ts` is the typed other
+//! The commands the panel page calls (`ui/src/ipc.ts` is the typed other
 //! end). Thin: each one reads or moves the [`Shell`] state; the work lives in
 //! [`host`] and [`update`], which have no Tauri types and are unit-tested.
 //!
@@ -42,8 +42,8 @@ pub fn get_usage(shell: State<'_, Shell>) -> Snapshot {
     snapshot(&shell.host)
 }
 
-/// Tray's "Refresh now": poll every provider now. Returns the readings as
-/// they are (the fresh ones arrive through the `maxtokens:usage` event).
+/// The panel's refresh button: poll every provider now. Returns the readings
+/// as they are (the fresh ones arrive through the `maxtokens:usage` event).
 #[tauri::command]
 pub fn refresh(app: AppHandle<Rtauri>, shell: State<'_, Shell>) -> Snapshot {
     shell.host.refresh();
@@ -180,6 +180,31 @@ pub fn get_update_state(shell: State<'_, Shell>) -> UpdateView {
 #[tauri::command]
 pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
     update::install_in_background(&app.state::<Shell>().updates)
+}
+
+// ------------------------------------------------------------ the flyout ---
+// The page knows two things the shell cannot: whether the pointer is over
+// the panel's content (the window's hidden frame is "outside" to the page)
+// and whether a text field has focus; and how tall its content laid out.
+
+/// Pointer entered (`inside`) or left the panel; `editing`: a text field has
+/// focus. Drives the leave-close rule (`app.rs`, `flyout.rs`).
+#[tauri::command]
+pub fn panel_hover(app: AppHandle<Rtauri>, inside: bool, editing: bool) {
+    crate::app::panel_hover(&app, inside, editing);
+}
+
+/// The page's content is `height` logical px tall: the flyout is sized to
+/// fit it (within the monitor's work area) — `app.rs` `layout`.
+#[tauri::command]
+pub fn set_panel_height(app: AppHandle<Rtauri>, height: f64) {
+    crate::app::set_panel_height(&app, height);
+}
+
+/// Esc in the page: close the flyout.
+#[tauri::command]
+pub fn close_panel(app: AppHandle<Rtauri>) {
+    crate::app::close_panel(&app);
 }
 
 fn parse_provider(id: &str) -> std::result::Result<Provider, String> {

@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "maxtokens"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "serde",
@@ -2259,7 +2259,6 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "tauri-plugin-window-state",
  "usage-core",
 ]
 
@@ -3917,21 +3916,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tauri-plugin-window-state"
-version = "2.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c7ac6e8c4ace7deb355d922d1fb82cce3d5b9801b1b64ce0243f2f2d0040219"
-dependencies = [
- "bitflags",
- "log",
- "serde",
- "serde_json",
- "tauri",
- "tauri-plugin",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "tauri-runtime"
 version = "2.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4425,7 +4409,7 @@ dependencies = [
 
 [[package]]
 name = "usage-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "clap",
@@ -4435,7 +4419,7 @@ dependencies = [
 
 [[package]]
 name = "usage-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "keyring",

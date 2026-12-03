@@ -21,17 +21,16 @@
         "label": "panel",
         "title": "MaxTokens",
         "url": "index.html",
-        "width": 420,
-        "height": 640,
-        "minWidth": 340,
-        "minHeight": 420,
-        "center": true,
-        "visible": true,
-        "focus": true,
-        "decorations": true,
-        "resizable": true,
-        "maximizable": false,
-        "shadow": true
+        "width": 340,
+        "height": 320,
+        "visible": false,
+        "focus": false,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "skipTaskbar": true
       }
     ],
     "security": {
