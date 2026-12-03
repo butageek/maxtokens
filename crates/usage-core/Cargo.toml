@@ -1,6 +1,6 @@
 [package]
 name = "usage-core"
-description = "Provider adapters, environment keys and polling for MaxTokens"
+description = "Provider adapters, API key sources (environment, OS credential store) and polling for MaxTokens"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,3 +14,12 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The OS credential store (Windows Credential Manager on Windows), for keys
+# saved from the tray app's settings view. Off by default: the CLI reads the
+# environment only, and the Linux gates never compile a secret-service stack.
+# The tray app enables it (`src-tauri/Cargo.toml`).
+keyring = { version = "4", default-features = false, features = ["v1"], optional = true }
+
+[features]
+# [`keystore::CredentialStore`]: keys in the OS credential store via `keyring`.
+keyring = ["dep:keyring"]

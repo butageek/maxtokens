@@ -32,8 +32,8 @@ pub enum Error {
     },
 
     #[error(
-        "{provider}: the API key was rejected (HTTP {status}). \
-         Check the {env_var} environment variable."
+        "{provider}: the API key was rejected (HTTP {status}). Check the key: \
+         the {env_var} environment variable, or the key saved in the MaxTokens app."
     )]
     Unauthorized {
         provider: String,
@@ -46,6 +46,7 @@ pub enum Error {
 
     #[error(
         "{provider}: no API key set. Set the {env_var} environment variable ({where_to_get_it}) — \
+         or add it in the MaxTokens app's Settings — \
          on Windows: `setx {env_var} <key>`, then open a new terminal."
     )]
     NoKey {
@@ -128,6 +129,7 @@ mod tests {
             msg.contains("HTTP 403") && msg.contains("OPENCODE_GO_API_KEY"),
             "{msg}"
         );
+        assert!(msg.contains("saved in the MaxTokens app"), "{msg}");
         let msg = Error::protocol("zai", "odd").to_string();
         assert!(msg.starts_with("zai: unexpected response: odd"), "{msg}");
     }

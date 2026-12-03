@@ -1,10 +1,14 @@
-//! API keys come from the environment — nothing else. No config files, no
-//! credential store, no key on the command line.
+//! API keys: the environment variables every face of MaxTokens reads, and the
+//! base URL overrides. No config file, no key on the command line.
 //!
 //! | Provider | Variable | Base URL override |
 //! |---|---|---|
 //! | `opencode-go` | `OPENCODE_GO_API_KEY` | — |
 //! | `zai` (api.z.ai) | `ZAI_API_KEY` | `ZAI_API_BASE` |
+//!
+//! The CLI reads the environment only. The tray app also offers a settings
+//! view that saves keys in the OS credential store ([`crate::keystore`]); an
+//! environment variable still wins when it is set.
 //!
 //! Windows: `setx ZAI_API_KEY <key>` (then open a new terminal) or set it for
 //! one session with `$env:ZAI_API_KEY = "<key>"` in PowerShell.
@@ -28,7 +32,8 @@ pub fn base_url_var(provider: Provider) -> Option<&'static str> {
 }
 
 /// The key for `provider` from the environment, trimmed; `None` when unset or
-/// empty.
+/// empty. Empty counts as unset, so `ZAI_API_KEY= ` does not shadow a saved
+/// key.
 pub fn from_env(provider: Provider) -> Option<String> {
     let raw = std::env::var(key_var(provider)).ok()?;
     let key = raw.trim();
@@ -43,7 +48,7 @@ pub fn base_url_from_env(provider: Provider) -> Option<String> {
     (!url.is_empty()).then(|| url.to_string())
 }
 
-/// Where the key comes from, for help text.
+/// Where to get a key, for help text and the settings view.
 pub fn key_source(provider: Provider) -> &'static str {
     match provider {
         Provider::OpenCodeGo => "OpenCode Console → API keys (the same key you use for Go)",

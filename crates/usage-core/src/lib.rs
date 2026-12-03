@@ -4,7 +4,8 @@
 //!   adapter maps onto, and the JSON the CLI prints and the UI renders.
 //! * [`provider::Provider`] — the adapter trait; [`providers`] holds the
 //!   adapters (OpenCode Go, z.ai GLM Coding Plan) and the factory that builds
-//!   them from the environment keys in [`keys`].
+//!   them from a key lookup — the environment ([`keys`]) for the CLI, the
+//!   environment then the OS credential store ([`keystore`]) for the tray app.
 //! * [`http`] — the transport (`ureq`, blocking, `User-Agent: maxtokens/<version>`),
 //!   behind a trait so parsers are tested from fixtures with no network.
 //! * [`scheduler::Scheduler`] — one std thread per provider on its own
@@ -16,6 +17,7 @@
 pub mod error;
 pub mod http;
 pub mod keys;
+pub mod keystore;
 pub mod model;
 pub mod provider;
 pub mod providers;
