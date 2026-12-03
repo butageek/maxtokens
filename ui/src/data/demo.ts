@@ -2,13 +2,15 @@
 // environment variable is set (`MAXTOKENS_DEMO=1 npm run dev` in ui/, see
 // vite.config.ts) — the production bundle never ships it. Deterministic
 // shapes: two providers, every window kind, one stale with an error. The
-// settings view works against an in-memory "store": `testKey` accepts keys
+// settings page works against an in-memory "store": `testKey` accepts keys
 // starting with `good` and rejects the rest.
 //
-// Variants through the URL hash, comma-separated (source.ts `hashFlags`):
-// `empty` (no providers), `env` (opencode-go's key comes from the
-// environment), `update` (an update is available), `settings` (opens on the
-// settings view) — e.g. `#settings,env`.
+// The window is the route (routes.ts): `/?view=settings` lays the settings
+// page out, anything else the flyout. Variants through the URL hash,
+// comma-separated (hash.ts `hashFlags`): `empty` (no providers), `env`
+// (opencode-go's key comes from the environment), `update` (an update is
+// available), `failed` (the last install did not complete) — e.g.
+// `/?view=settings#update,env`.
 
 import type { Backend, KeysView, TestResult, UpdateView } from '../ipc'
 import type { ProviderId, Usage } from '../types'
@@ -60,7 +62,8 @@ const NAMES: Record<ProviderId, string> = {
   'opencode-go': 'OpenCode Go',
 }
 
-const CURRENT = '0.3.1'
+const CURRENT = '0.4.0'
+const NEXT = '0.4.1'
 
 export function demoBackend(): Backend {
   const flags = hashFlags()
@@ -70,7 +73,7 @@ export function demoBackend(): Backend {
   const usage = () => (empty ? [] : mockUsage())
 
   const keysView = (): KeysView => ({
-    store: 'the demo store',
+    store: 'demo credential store',
     keys: (['opencode-go', 'zai'] as ProviderId[]).map((id) => ({
       provider: id,
       name: NAMES[id],
@@ -81,10 +84,21 @@ export function demoBackend(): Backend {
     })),
   })
 
-  const updateView = (): UpdateView =>
-    flags.has('update')
-      ? { state: 'available', version: '0.4.0', current: CURRENT, status: `v0.4.0 available (running v${CURRENT})`, install: ['Install update v0.4.0', true] }
-      : { state: 'up_to_date', version: null, current: CURRENT, status: `Up to date (v${CURRENT})`, install: null }
+  const updateView = (): UpdateView => {
+    if (flags.has('update')) {
+      return { state: 'available', version: NEXT, current: CURRENT, status: `v${NEXT} available (running v${CURRENT})`, install: [`Install update v${NEXT}`, true] }
+    }
+    if (flags.has('failed')) {
+      return {
+        state: 'install_failed',
+        version: NEXT,
+        current: CURRENT,
+        status: 'Update did not complete — see update.log in %LOCALAPPDATA%\\MaxTokens',
+        install: [`Install update v${NEXT}`, true],
+      }
+    }
+    return { state: 'up_to_date', version: null, current: CURRENT, status: `Up to date (v${CURRENT})`, install: null }
+  }
 
   return {
     mode: 'demo',
@@ -116,6 +130,9 @@ export function demoBackend(): Backend {
     checkForUpdates: async () => {},
     getUpdateState: async () => updateView(),
     installUpdate: async () => {},
+    // A browser tab is no shell: these only matter inside the app.
+    openSettings: async () => {},
+    settingsReady: async () => {},
     onUsage: async (cb) => {
       const timer = setInterval(() => cb({ usage: usage(), startup_error: null }), 30_000)
       return () => clearInterval(timer)

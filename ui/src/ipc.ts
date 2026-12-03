@@ -76,12 +76,19 @@ export interface Backend {
   checkForUpdates(): Promise<void>
   getUpdateState(): Promise<UpdateView>
   installUpdate(): Promise<void>
+  /** Shows the settings window — from the flyout's gear or the empty
+   * state's button (the shell creates it on first use). */
+  openSettings(): Promise<void>
+  /** The settings page has painted: the shell shows the window it built
+   * hidden, so the first frame is never a white flash in dark mode. */
+  settingsReady(): Promise<void>
   /** Calls `cb` whenever the readings change; resolves to the unlistener. */
   onUsage(cb: (snapshot: Snapshot) => void): Promise<UnlistenFn>
   onUpdate(cb: (view: UpdateView) => void): Promise<UnlistenFn>
   /** The flyout's side of the shell (src-tauri `app.rs`): the page reports
    * whether a text field has focus (the shell keeps an unfocused flyout up
-   * for it). Where the pointer is, the shell's watchdog reads for itself. */
+   * for it), how tall it laid out, and hands Esc over. Where the pointer is,
+   * the shell's watchdog reads for itself. */
   panelEditing(editing: boolean): Promise<void>
   /** The page's content is `height` CSS px tall: the flyout is sized to fit. */
   setPanelHeight(height: number): Promise<void>
@@ -106,6 +113,8 @@ export const tauriBackend: Backend = {
   checkForUpdates: () => invoke<void>('check_for_updates'),
   getUpdateState: () => invoke<UpdateView>('get_update_state'),
   installUpdate: () => invoke<void>('install_update'),
+  openSettings: () => invoke<void>('open_settings'),
+  settingsReady: () => invoke<void>('settings_ready'),
   onUsage: (cb) => listen<Snapshot>(USAGE_EVENT, (event) => cb(event.payload)),
   onUpdate: (cb) => listen<UpdateView>(UPDATE_EVENT, (event) => cb(event.payload)),
   panelEditing: (editing) => invoke<void>('panel_editing', { editing }),

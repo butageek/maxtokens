@@ -1,6 +1,5 @@
-// The URL hash as a set of flags (`#settings,env` → settings, env): the
-// `settings` flag deep-links to the settings view (source.ts); demo.ts reads
-// the rest (`empty`, `env`, `update`).
+// The URL hash as a set of flags for the demo backend (demo.ts): `#empty`,
+// `#env`, `#update`, comma-separated — e.g. `?view=settings#update,env`.
 
 export function hashFlags(): Set<string> {
   return new Set(

@@ -108,6 +108,14 @@ export function summarize(usage: Usage): string {
     .join(' · ')
 }
 
+/** An error message for the flyout's one-liner: any URL shrinks to its host
+ * ("HTTP 503 from https://opencode.ai/inference/go/v1/usage: upstream
+ * unavailable" → "HTTP 503 from opencode.ai: upstream unavailable") — the
+ * path is noise at 340 px; the full text stays a tooltip away. */
+export function shortError(text: string): string {
+  return text.replace(/https?:\/\/[^\s/,;:()[\]{}]+(?:\/[^\s,;:()[\]{}]*)*/g, (url) => new URL(url).host)
+}
+
 /** Local time "Nov 21, 14:05" for a reset stamp's tooltip. */
 export function clock(iso: string | null | undefined): string | null {
   if (!iso) return null

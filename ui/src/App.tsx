@@ -1,23 +1,24 @@
-import { useRef, useState } from 'react'
-import { EmptyState } from './components/EmptyState'
-import { Header } from './components/Header'
-import { NotInApp } from './components/NotInApp'
-import { ErrorLine, ProviderList } from './components/Provider'
-import { Settings } from './components/Settings'
-import { useFlyoutBridge } from './data/flyout'
-import { useApp } from './data/source'
+// The tray flyout: a 40 px app bar, the providers (or the empty state), the
+// update prompt when one is pending — everything from `useApp` (typed IPC in
+// ipc.ts); `useFlyoutBridge` tells the shell what it needs to size and close
+// the flyout. Settings live in their own window (components/settings).
 
-/** The flyout's content: a 36 px header, then the providers (or the empty
- * state), with the settings slide-over on top. Everything comes from
- * `useApp` (typed IPC in ipc.ts); `useFlyoutBridge` tells the shell what it
- * needs to size, place and close the flyout. */
+import { useRef, useState } from 'react'
+import { AppBar } from '@/components/flyout/AppBar'
+import { EmptyState } from '@/components/flyout/EmptyState'
+import { NotInApp } from '@/components/flyout/NotInApp'
+import { ProviderList } from '@/components/flyout/ProviderList'
+import { UpdatePrompt } from '@/components/flyout/UpdatePrompt'
+import { MessageBar } from '@/components/fluent/message-bar'
+import { useFlyoutBridge } from '@/data/flyout'
+import { useApp } from '@/data/source'
+
 export default function App() {
   const app = useApp()
   const [refreshing, setRefreshing] = useState(false)
   const surface = useRef<HTMLElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  const settingsContent = useRef<HTMLDivElement>(null)
-  useFlyoutBridge({ mode: app.mode, actions: app.actions, view: app.view, setView: app.setView, surface, content, settings: settingsContent })
+  useFlyoutBridge({ mode: app.mode, actions: app.actions, surface, content })
 
   const refresh = async () => {
     if (refreshing) return
@@ -31,40 +32,28 @@ export default function App() {
   }
 
   const usage = app.snapshot?.usage ?? []
-  const settings = app.view === 'settings'
 
   return (
     <main ref={surface} className="flyout">
       {app.mode === 'loading' ? null : app.mode === 'none' ? (
         <NotInApp />
       ) : (
-        <>
-          <div className="flex-1 overflow-y-auto" inert={settings}>
-            <div ref={content}>
-              <Header refreshing={refreshing} onRefresh={() => void refresh()} onSettings={() => app.setView(settings ? 'main' : 'settings')} />
-              {app.snapshot?.startup_error && (
-                <div className="px-3">
-                  <ErrorLine text={app.snapshot.startup_error} />
-                </div>
-              )}
-              {app.snapshot && usage.length === 0 ? (
-                <EmptyState store={app.keys?.store ?? null} onAdd={() => app.setView('settings')} />
-              ) : (
-                <ProviderList usage={usage} now={app.now} />
-              )}
-            </div>
+        <div className="flex-1 overflow-y-auto">
+          <div ref={content}>
+            <AppBar usage={usage} now={app.now} refreshing={refreshing} onRefresh={() => void refresh()} onSettings={() => void app.actions.openSettings()} />
+            {app.snapshot?.startup_error && (
+              <div className="px-3 pb-2">
+                <MessageBar intent="danger">{app.snapshot.startup_error}</MessageBar>
+              </div>
+            )}
+            {app.snapshot && usage.length === 0 ? (
+              <EmptyState store={app.keys?.store ?? null} onAdd={() => void app.actions.openSettings()} />
+            ) : (
+              <ProviderList usage={usage} now={app.now} />
+            )}
+            {app.update && <UpdatePrompt update={app.update} actions={app.actions} />}
           </div>
-          {app.keys && (
-            <Settings
-              ref={settingsContent}
-              open={settings}
-              onBack={() => app.setView('main')}
-              keys={app.keys}
-              update={app.update}
-              actions={app.actions}
-            />
-          )}
-        </>
+        </div>
       )}
     </main>
   )

@@ -1,27 +1,24 @@
 // The flyout's page side (src-tauri `flyout.rs` / `app.rs`): the shell cannot
 // see into the webview, so the page tells it what it needs to apply its
-// rules — whether a text field has focus, how tall the content laid out —
-// and hands Esc over. Where the pointer is, the shell's watchdog reads for
-// itself: the window's hidden frame is outside the page, and a mouseleave
-// the page sends is one the shell can do without.
+// rules — how tall the content laid out, whether a text field has focus (none
+// in the flyout today; the rule stays for when one returns) — and hands Esc
+// over. Where the pointer is, the shell's watchdog reads for itself: the
+// window's hidden frame is outside the page, and a mouseleave the page sends
+// is one the shell can do without.
 // Inside the shell only (`mode === 'app'`); a browser tab has no flyout.
 
 import { useEffect, type RefObject } from 'react'
-import type { AppActions, View } from './source'
+
+import type { AppActions } from './source'
 
 export interface FlyoutBridge {
   mode: string
   actions: AppActions
-  view: View
-  setView(view: View): void
   /** The flyout surface (`main`): its hairline border is part of the height
    * the window needs, on top of the content's. */
   surface: RefObject<HTMLElement | null>
-  /** The main content (always laid out). */
+  /** The main content. */
   content: RefObject<HTMLElement | null>
-  /** The settings slide-over (laid out even while hidden): its header plus
-   * its content column is the height it needs. */
-  settings: RefObject<HTMLElement | null>
 }
 
 /** The surface's own vertical chrome: its top and bottom borders, in CSS px
@@ -33,22 +30,13 @@ function chrome(surface: HTMLElement | null): number {
   return (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
 }
 
-/** The settings slide-over's height: its header plus its padded content. */
-function settingsHeight(dialog: HTMLElement | null): number {
-  if (!dialog) return 0
-  const header = dialog.querySelector('header')?.getBoundingClientRect().height ?? 0
-  const body = dialog.querySelector('[data-settings-content]')?.getBoundingClientRect().height ?? 0
-  return header + body
-}
-
-/** The window height the page needs, in CSS px: the main view, or the taller
- * of it and the open slide-over (which covers it), plus the surface's
- * chrome — rounded up, since a fraction of a pixel cut off is a scrollbar. */
+/** The window height the page needs, in CSS px: the content plus the
+ * surface's chrome — rounded up, since a fraction of a pixel cut off is a
+ * scrollbar. Null before the first layout. */
 function contentHeight(bridge: FlyoutBridge): number | null {
   const main = bridge.content.current?.getBoundingClientRect().height ?? 0
-  const edge = chrome(bridge.surface.current)
-  if (bridge.view !== 'settings') return main > 0 ? Math.ceil(main) + edge : null
-  return Math.ceil(Math.max(main, settingsHeight(bridge.settings.current))) + edge
+  if (main <= 0) return null
+  return Math.ceil(main) + chrome(bridge.surface.current)
 }
 
 /** A text field has focus: the shell keeps an unfocused flyout up for it. */
@@ -58,7 +46,7 @@ function editing(): boolean {
 }
 
 export function useFlyoutBridge(bridge: FlyoutBridge): void {
-  const { mode, actions, view, setView } = bridge
+  const { mode, actions } = bridge
 
   // Editing state → `panel_editing`. On window blur the field is released
   // too, so a stale "editing" never holds a later hover-open up.
@@ -90,22 +78,19 @@ export function useFlyoutBridge(bridge: FlyoutBridge): void {
     }
     const observer = new ResizeObserver(send)
     if (bridge.content.current) observer.observe(bridge.content.current)
-    const settingsBody = bridge.settings.current?.querySelector('[data-settings-content]')
-    if (settingsBody) observer.observe(settingsBody)
     send()
     return () => observer.disconnect()
-    // `view` changes which element counts; `bridge` is re-read at call time.
+    // `bridge` is re-read at call time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, actions, view, bridge.surface, bridge.content, bridge.settings])
+  }, [mode, actions, bridge.content, bridge.surface])
 
-  // Esc: back from the slide-over, else close the flyout.
+  // Esc closes the flyout.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || mode !== 'app') return
-      if (view === 'settings') setView('main')
-      else void actions.closePanel().catch(() => {})
+      void actions.closePanel().catch(() => {})
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [mode, actions, view, setView])
+  }, [mode, actions])
 }

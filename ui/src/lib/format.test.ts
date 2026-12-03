@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner; TypeScript is stripped natively).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compact, countdown, dotStatus, fetchedAgo, isStale, summarize, tone } from './format.ts'
+import { compact, countdown, dotStatus, fetchedAgo, isStale, shortError, summarize, tone } from './format.ts'
 import type { QuotaWindow, Usage } from '../types.ts'
 
 const MINUTE = 60_000
@@ -86,4 +86,14 @@ test('the status dot follows the reading', () => {
     'a window runs low',
   )
   assert.equal(dotStatus(usage({ fetched_at: fresh, windows: [] }), now), 'ok', 'answered, nothing to warn about')
+})
+
+test('shortError shrinks URLs to their host and leaves the rest of the message', () => {
+  assert.equal(
+    shortError('HTTP 503 from https://opencode.ai/inference/go/v1/usage: upstream unavailable'),
+    'HTTP 503 from opencode.ai: upstream unavailable',
+  )
+  assert.equal(shortError('zai: the API key was rejected (HTTP 401)'), 'zai: the API key was rejected (HTTP 401)')
+  assert.equal(shortError('no key for zai: set ZAI_API_KEY'), 'no key for zai: set ZAI_API_KEY')
+  assert.equal(shortError('could not reach https://api.z.ai (see https://example.com/a/b).'), 'could not reach api.z.ai (see example.com).')
 })

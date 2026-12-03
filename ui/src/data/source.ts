@@ -3,10 +3,10 @@
 // Outside both (a plain `vite dev`), the page says so; it never invents data.
 // `DEMO` is a build-time constant, so a production bundle tree-shakes demo.ts
 // away entirely (npm run build && grep -c demo dist/assets/*.js → 0).
+// Both windows (data/routes.ts) use the same hook and pick what they show.
 
 import { useEffect, useRef, useState } from 'react'
 import { demoBackend } from './demo'
-import { hashFlags } from './hash'
 import {
   isTauri,
   tauriBackend,
@@ -19,12 +19,6 @@ import {
 import type { ProviderId } from '../types'
 
 export type Mode = 'loading' | 'app' | 'demo' | 'none'
-export type View = 'main' | 'settings'
-
-/** The view to open on: `#settings` deep-links to the settings view. */
-export function initialView(): View {
-  return hashFlags().has('settings') ? 'settings' : 'main'
-}
 
 /** True when the bundle was built with demo data (`MAXTOKENS_DEMO=1`). */
 export const DEMO = Boolean(import.meta.env.MAXTOKENS_DEMO)
@@ -43,8 +37,13 @@ export interface AppActions {
   checkForUpdates(): Promise<void>
   installUpdate(): Promise<void>
   openReleasesPage(): Promise<void>
+  /** Shows the settings window (no-op outside the shell — in a browser tab
+   * the settings page is `?view=settings`). */
+  openSettings(): Promise<void>
+  /** The settings page's first paint: the shell shows its window. */
+  settingsReady(): Promise<void>
   /** The flyout hooks (ipc.ts `Backend`): whether a text field has focus,
-  content height, Esc. No-ops outside the shell. */
+   * content height, Esc. No-ops outside the shell. */
   panelEditing(editing: boolean): Promise<void>
   setPanelHeight(height: number): Promise<void>
   closePanel(): Promise<void>
@@ -54,8 +53,6 @@ export interface AppData {
   mode: Mode
   /** Milliseconds, ticking once a second (countdowns and age). */
   now: number
-  view: View
-  setView(view: View): void
   snapshot: Snapshot | null
   keys: KeysView | null
   update: UpdateView | null
@@ -71,7 +68,6 @@ export function useApp(): AppData {
   const [keys, setKeys] = useState<KeysView | null>(null)
   const [update, setUpdate] = useState<UpdateView | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const [view, setViewState] = useState<View>(initialView)
 
   useEffect(() => {
     let disposed = false
@@ -102,11 +98,6 @@ export function useApp(): AppData {
     }
   }, [])
 
-  const setView = (next: View) => {
-    setViewState(next)
-    history.replaceState(null, '', next === 'settings' ? '#settings' : location.pathname)
-  }
-
   const b = (): Backend => {
     if (!backend.current) throw new Error('The MaxTokens shell is not connected.')
     return backend.current
@@ -123,10 +114,12 @@ export function useApp(): AppData {
     checkForUpdates: async () => b().checkForUpdates(),
     installUpdate: async () => b().installUpdate(),
     openReleasesPage: async () => b().openReleasesPage(),
+    openSettings: async () => b().openSettings(),
+    settingsReady: async () => b().settingsReady(),
     panelEditing: async (editing) => b().panelEditing(editing),
     setPanelHeight: async (height) => b().setPanelHeight(height),
     closePanel: async () => b().closePanel(),
   }
 
-  return { mode, now, view, setView, snapshot, keys, update, actions }
+  return { mode, now, snapshot, keys, update, actions }
 }
