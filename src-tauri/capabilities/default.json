@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The panel window: typed commands (get_usage, set_key, test_key, …) and the maxtokens:usage / maxtokens:update events it listens to. Keys are written to the OS credential store by Rust; the page only ever sees whether one is saved.",
-  "windows": ["panel"],
+  "description": "Both windows (the panel flyout and the settings window): typed commands (get_usage, set_key, test_key, open_settings, …) and the maxtokens:usage / maxtokens:update events they listen to. Keys are written to the OS credential store by Rust; a page only ever sees whether one is saved.",
+  "windows": ["panel", "settings"],
   "permissions": ["core:default"]
 }

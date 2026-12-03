@@ -182,6 +182,22 @@ pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String>
     update::install_in_background(&app.state::<Shell>().updates)
 }
 
+// ------------------------------------------------------ the settings window ---
+
+/// The flyout's gear and empty state, the tray's "Settings": bring the
+/// settings window up (`app.rs` `open_settings` creates it on first use).
+#[tauri::command]
+pub fn open_settings(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    crate::app::open_settings(&app)
+}
+
+/// The settings page's first paint: the shell shows the window it built
+/// hidden (`app.rs` `settings_ready`).
+#[tauri::command]
+pub fn settings_ready(window: tauri::WebviewWindow<Rtauri>) {
+    crate::app::settings_ready(&window);
+}
+
 // ------------------------------------------------------------ the flyout ---
 // The page knows one thing the shell cannot: whether a text field has
 // focus; and how tall its content laid out. Where the pointer is, the

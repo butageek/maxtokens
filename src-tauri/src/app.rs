@@ -1,10 +1,11 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
 //! minimal menu, the flyout that hangs over the icon ([`flyout`] holds the
 //! rules and the maths, this file performs them), the close watchdog that
-//! polls the cursor while the flyout is shown, a thread that pushes new
-//! readings into the page, the commands the page calls ([`commands`]), and
-//! the in-app updater's wiring (checks and installs run off the UI thread;
-//! the menu follows [`update::State`]).
+//! polls the cursor while the flyout is shown, the settings window (an
+//! ordinary, decorated window created on first use), a thread that pushes
+//! new readings into the pages, the commands the pages call ([`commands`]),
+//! and the in-app updater's wiring (checks and installs run off the UI
+//! thread; the menu follows [`update::State`]).
 //!
 //! Rust → UI bridge: whenever the readings move we emit `maxtokens:usage`
 //! with a [`Snapshot`]; the page asks for the same on load (`get_usage`) and
@@ -22,7 +23,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_window_state::StateFlags;
 use usage_core::keystore::CredentialStore;
 
 use crate::commands::{self, Snapshot};
@@ -31,6 +36,9 @@ use crate::host::{menu_lines, Host, UI_TICK};
 use crate::update::{self, State, Updater};
 
 const PANEL: &str = "panel";
+/// The settings window ([`open_settings`]); its entry in `tauri.conf.json`
+/// has `create: false` — it is built the first time it is asked for.
+const SETTINGS: &str = "settings";
 /// Event: the readings changed (payload: [`Snapshot`]).
 pub const USAGE_EVENT: &str = "maxtokens:usage";
 /// Event: the updater's state moved (payload: [`update::UpdateView`]).
@@ -81,6 +89,16 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_opener::init())
+        // The settings window remembers its position, size and maximized
+        // state. The flyout is denylisted (the shell places it over the tray
+        // icon every time), and VISIBLE is left out so a window built hidden
+        // stays so until its page has painted (`settings_ready`).
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_denylist(&[PANEL])
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             commands::get_usage,
             commands::refresh,
@@ -92,6 +110,8 @@ pub fn run() {
             commands::check_for_updates,
             commands::get_update_state,
             commands::install_update,
+            commands::open_settings,
+            commands::settings_ready,
             commands::panel_editing,
             commands::set_panel_height,
             commands::close_panel,
@@ -119,6 +139,11 @@ pub fn run() {
                 .tooltip(host_tooltip(&host))
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => with_flyout(app, Flyout::open),
+                    "settings" => {
+                        if let Err(e) = open_settings(app) {
+                            eprintln!("maxtokens: cannot open the settings window: {e}");
+                        }
+                    }
                     "check-updates" => {
                         update::check_in_background(&app.state::<Shell>().updates);
                     }
@@ -551,6 +576,46 @@ pub(crate) fn set_panel_height(app: &AppHandle<Rtauri>, height: f64) {
 /// The page's `close_panel` (Esc).
 pub(crate) fn close_panel(app: &AppHandle<Rtauri>) {
     with_flyout(app, Flyout::dismiss);
+}
+
+// ------------------------------------------------------- settings window ----
+
+/// Brings the settings window up: created from its `tauri.conf.json` entry
+/// the first time (hidden — the window-state plugin restores where it was
+/// and how big), or shown and focused when it already exists (a second
+/// click while its first paint is still on its way). Closing it destroys
+/// it, so the next call builds it again; only one exists at a time.
+pub(crate) fn open_settings(app: &AppHandle<Rtauri>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == SETTINGS)
+        .cloned()
+        .ok_or_else(|| format!("the `{SETTINGS}` window is not in tauri.conf.json"))?;
+    WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.build())
+        .map(|_| ())
+        .map_err(|e| format!("cannot create the settings window: {e}"))
+}
+
+/// The settings page's `settings_ready`: its first paint is done, so the
+/// window can be shown without flashing the webview's default white — the
+/// one thing a dark-mode user would have seen. Only the settings window's
+/// own page may trigger it.
+pub(crate) fn settings_ready(window: &WebviewWindow<Rtauri>) {
+    if window.label() != SETTINGS {
+        return;
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
 }
 
 fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {

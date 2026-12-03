@@ -192,16 +192,24 @@ fn short_name(u: &Usage) -> &str {
     }
 }
 
-/// The tray menu, kept minimal: **Open**, then updates — "Check for
-/// updates", "Install update vX" when one is pending, a status line only
-/// while something is in flight or went wrong, "Releases page" — then
-/// **Quit**. Usage stays in the flyout and the tooltip.
+/// The tray menu, kept minimal: **Open** and **Settings** (the settings
+/// window), then updates — "Check for updates", "Install update vX" when
+/// one is pending, a status line only while something is in flight or went
+/// wrong, "Releases page" — then **Quit**. Usage stays in the flyout and
+/// the tooltip.
 pub fn menu_lines(update: &State) -> Vec<MenuLine> {
-    let mut lines = vec![MenuLine {
-        id: "open",
-        text: "Open".into(),
-        enabled: true,
-    }];
+    let mut lines = vec![
+        MenuLine {
+            id: "open",
+            text: "Open".into(),
+            enabled: true,
+        },
+        MenuLine {
+            id: "settings",
+            text: "Settings".into(),
+            enabled: true,
+        },
+    ];
     lines.push(MenuLine {
         id: "",
         text: "─".into(),
@@ -306,13 +314,14 @@ mod tests {
     }
 
     #[test]
-    fn menu_is_open_updates_quit() {
+    fn menu_is_open_settings_updates_quit() {
         let lines = menu_lines(&State::Unknown);
         let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(
             texts,
             [
                 "Open",
+                "Settings",
                 "─",
                 "Check for updates…",
                 "Releases page",
@@ -321,8 +330,10 @@ mod tests {
             ]
         );
         assert_eq!(lines[0].id, "open");
-        assert_eq!(lines[2].id, "check-updates");
-        assert_eq!(lines[3].id, "releases-page");
+        assert_eq!(lines[1].id, "settings");
+        assert!(lines[1].enabled);
+        assert_eq!(lines[3].id, "check-updates");
+        assert_eq!(lines[4].id, "releases-page");
         assert_eq!(lines.last().unwrap().id, "quit");
         assert!(lines.last().unwrap().enabled);
         // No usage in the menu: the flyout and the tooltip carry it.

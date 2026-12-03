@@ -13,16 +13,18 @@
 # Only acts on a folder that holds maxtokens.exe: an explicit -InstallDir that
 # does not (a checkout, a shared tools folder) is reported and left alone, and
 # so is "not installed" in the default folder - installed elsewhere? Pass
-# -InstallDir. MaxTokens keeps no data files (keys come from the environment
-# variables), so there is nothing to lose; -PurgeData also deletes
-# %APPDATA%\maxtokens should a future version ever keep data there.
+# -InstallDir. MaxTokens keeps almost no data (saved keys live in Windows
+# Credential Manager; the settings window's position in
+# %APPDATA%\com.butageek.maxtokens), so there is little to lose; -PurgeData also
+# deletes that folder, and %APPDATA%\maxtokens should a future version ever keep
+# data there.
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
     # Where MaxTokens was installed. Default: %LOCALAPPDATA%\MaxTokens
     [string]$InstallDir = '',
 
-    # Also delete %APPDATA%\maxtokens.
+    # Also delete the app's data folders under %APPDATA%.
     [switch]$PurgeData,
 
     # Terminate a running MaxTokens at once instead of asking it to quit first.
@@ -187,9 +189,14 @@ else {
 }
 
 if ($PurgeData) {
-    $dataDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'maxtokens'
-    if (Test-Path -LiteralPath $dataDir) {
-        Write-Step "Removing $dataDir"
-        try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch { Write-Warning "could not remove ${dataDir}: $_" }
+    # com.butageek.maxtokens: the app's own folder (the settings window's
+    # remembered position since 0.4.0). maxtokens: should a future version ever
+    # keep data there.
+    foreach ($name in 'com.butageek.maxtokens', 'maxtokens') {
+        $dataDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) $name
+        if (Test-Path -LiteralPath $dataDir) {
+            Write-Step "Removing $dataDir"
+            try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch { Write-Warning "could not remove ${dataDir}: $_" }
+        }
     }
 }
