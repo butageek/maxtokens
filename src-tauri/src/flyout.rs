@@ -114,6 +114,17 @@ pub fn fit_height(requested: f64, work_h: i32, scale: f64) -> f64 {
     requested.clamp(MIN_HEIGHT, max)
 }
 
+/// A logical (CSS px) size as the client size to ask for, in physical px:
+/// rounded *up*, so a fractional scale factor never leaves the page a
+/// fraction of a pixel short of what it measured (313 CSS px at 150 % is
+/// 469.5 px; a window given 469 shows a scrollbar for the missing third).
+pub fn physical(size: (f64, f64), scale: f64) -> (i32, i32) {
+    (
+        (size.0 * scale).ceil() as i32,
+        (size.1 * scale).ceil() as i32,
+    )
+}
+
 /// Which timer is running.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timer {
@@ -696,6 +707,19 @@ mod tests {
         assert_eq!(fit_height(300.0, 1200, 1.5), 300.0);
         // A tiny work area never goes below the minimum.
         assert_eq!(fit_height(5000.0, 100, 1.0), 96.0);
+    }
+
+    #[test]
+    fn a_css_size_rounds_up_to_physical_pixels() {
+        // 100 %: as is.
+        assert_eq!(physical((340.0, 313.0), 1.0), (340, 313));
+        // 150 %: 469.5 px is 470 — never 469, which would show a scrollbar
+        // for a third of a pixel.
+        assert_eq!(physical((340.0, 313.0), 1.5), (510, 470));
+        // 125 %: 391.25 → 392.
+        assert_eq!(physical((340.0, 313.0), 1.25), (425, 392));
+        // 200 %: exact.
+        assert_eq!(physical((340.0, 313.0), 2.0), (680, 626));
     }
 
     #[test]

@@ -12,11 +12,23 @@ export interface FlyoutBridge {
   actions: AppActions
   view: View
   setView(view: View): void
+  /** The flyout surface (`main`): its hairline border is part of the height
+   * the window needs, on top of the content's. */
+  surface: RefObject<HTMLElement | null>
   /** The main content (always laid out). */
   content: RefObject<HTMLElement | null>
   /** The settings slide-over (laid out even while hidden): its header plus
    * its content column is the height it needs. */
   settings: RefObject<HTMLElement | null>
+}
+
+/** The surface's own vertical chrome: its top and bottom borders, in CSS px
+ * (the hairline is 1 px each). The content is laid out inside them, so the
+ * window must be this much taller than the content. */
+function chrome(surface: HTMLElement | null): number {
+  if (!surface) return 0
+  const style = getComputedStyle(surface)
+  return (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
 }
 
 /** The settings slide-over's height: its header plus its padded content. */
@@ -27,12 +39,14 @@ function settingsHeight(dialog: HTMLElement | null): number {
   return header + body
 }
 
-/** The page's content height: the main view, or the taller of it and the
- * open slide-over (which covers it). */
+/** The window height the page needs, in CSS px: the main view, or the taller
+ * of it and the open slide-over (which covers it), plus the surface's
+ * chrome — rounded up, since a fraction of a pixel cut off is a scrollbar. */
 function contentHeight(bridge: FlyoutBridge): number | null {
   const main = bridge.content.current?.getBoundingClientRect().height ?? 0
-  if (bridge.view !== 'settings') return main > 0 ? Math.ceil(main) : null
-  return Math.ceil(Math.max(main, settingsHeight(bridge.settings.current)))
+  const edge = chrome(bridge.surface.current)
+  if (bridge.view !== 'settings') return main > 0 ? Math.ceil(main) + edge : null
+  return Math.ceil(Math.max(main, settingsHeight(bridge.settings.current))) + edge
 }
 
 /** A text field has focus: the shell keeps an unclicked flyout up for it. */

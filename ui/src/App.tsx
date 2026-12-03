@@ -14,9 +14,10 @@ import { useApp } from './data/source'
 export default function App() {
   const app = useApp()
   const [refreshing, setRefreshing] = useState(false)
+  const surface = useRef<HTMLElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const settingsContent = useRef<HTMLDivElement>(null)
-  useFlyoutBridge({ mode: app.mode, actions: app.actions, view: app.view, setView: app.setView, content, settings: settingsContent })
+  useFlyoutBridge({ mode: app.mode, actions: app.actions, view: app.view, setView: app.setView, surface, content, settings: settingsContent })
 
   const refresh = async () => {
     if (refreshing) return
@@ -33,7 +34,7 @@ export default function App() {
   const settings = app.view === 'settings'
 
   return (
-    <main className="flyout">
+    <main ref={surface} className="flyout">
       {app.mode === 'loading' ? null : app.mode === 'none' ? (
         <NotInApp />
       ) : (

@@ -20,9 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, WindowEvent,
-};
+use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WindowEvent};
 use usage_core::keystore::CredentialStore;
 
 use crate::commands::{self, Snapshot};
@@ -318,10 +316,11 @@ fn show_panel(app: &AppHandle<Rtauri>, focus: bool) {
 /// Order matters on a multi-monitor box with mixed scale factors: the move
 /// comes first, since crossing to a monitor with another DPI makes Windows
 /// resize the window (`WM_DPICHANGED`; tao keeps its *logical* size) — and
-/// the size is set in logical px after that, so it is right whether the DPI
-/// change lands on the move or only when the window is shown. The hidden
-/// frame around the client area scales with the DPI too, so it is measured
-/// where the window is now and the final position is computed with it.
+/// the size is set after that, in physical px for the monitor's scale, so it
+/// is right whether the DPI change lands on the move or only when the window
+/// is shown. The hidden frame around the client area scales with the DPI too,
+/// so it is measured where the window is now and the final position is
+/// computed with it.
 fn layout(app: &AppHandle<Rtauri>, panel: &tauri::WebviewWindow<Rtauri>) {
     let shell = app.state::<Shell>();
     let requested = *shell.height.lock().unwrap_or_else(|e| e.into_inner());
@@ -333,21 +332,38 @@ fn layout(app: &AppHandle<Rtauri>, panel: &tauri::WebviewWindow<Rtauri>) {
         .or_else(|| panel.scale_factor().ok())
         .unwrap_or(1.0);
     let work = work_area(monitor.as_ref());
-    let height = flyout::fit_height(requested, work.h, scale);
-    let size = (flyout::WIDTH, height);
-    let physical = (
-        (flyout::WIDTH * scale).round() as i32,
-        (height * scale).round() as i32,
+    let client = flyout::physical(
+        (flyout::WIDTH, flyout::fit_height(requested, work.h, scale)),
+        scale,
     );
     let gap = (f64::from(flyout::GAP) * scale).round() as i32;
 
     let at = |frame: flyout::Frame| {
-        let (x, y) = flyout::place(icon, work, physical, frame, gap);
+        let (x, y) = flyout::place(icon, work, client, frame, gap);
         PhysicalPosition::new(x, y)
     };
     let _ = panel.set_position(at(frame_of(panel)));
-    let _ = panel.set_size(LogicalSize::new(size.0, size.1));
+    set_client_size(panel, client);
     let _ = panel.set_position(at(frame_of(panel)));
+}
+
+/// Makes the panel's client area exactly `size` (physical px). `set_size`
+/// is the client size, the hidden frame being the window library's to add —
+/// but a frame or a DPI rounding it does not account for would leave the
+/// page short of what it measured, and a scrollbar for a fraction of a
+/// pixel. So the client area is read back once and any difference asked
+/// for; a second ask is never needed, the window sizes linearly.
+fn set_client_size(panel: &tauri::WebviewWindow<Rtauri>, size: (i32, i32)) {
+    let ask = |(w, h): (i32, i32)| {
+        let _ = panel.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
+    };
+    ask(size);
+    if let Ok(inner) = panel.inner_size() {
+        let missing = (size.0 - inner.width as i32, size.1 - inner.height as i32);
+        if missing != (0, 0) {
+            ask((size.0 + missing.0, size.1 + missing.1));
+        }
+    }
 }
 
 /// The hidden frame Windows keeps around an undecorated window with a
