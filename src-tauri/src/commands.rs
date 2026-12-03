@@ -69,15 +69,19 @@ fn keys_view(host: &Host) -> usage_core::Result<KeysView> {
 }
 
 #[tauri::command]
-pub fn get_keys(shell: State<'_, Shell>) -> std::result::Result<KeysView, String> {
-    keys_view(&shell.host).map_err(err)
+pub async fn get_keys(shell: State<'_, Shell>) -> std::result::Result<KeysView, String> {
+    let host = Arc::clone(&shell.host);
+    tauri::async_runtime::spawn_blocking(move || keys_view(&host))
+        .await
+        .map_err(|e| format!("reading keys did not finish: {e}"))?
+        .map_err(err)
 }
 
 /// Saves the key for `provider` (trimming it) and starts polling with it.
 /// Refused while the provider's environment variable is set: it wins, so a
 /// saved key would never be used.
 #[tauri::command]
-pub fn set_key(
+pub async fn set_key(
     app: AppHandle<Rtauri>,
     shell: State<'_, Shell>,
     provider: String,
@@ -91,24 +95,38 @@ pub fn set_key(
         ));
     }
     let key = keystore::validate(&key).map_err(err)?;
-    shell.host.keys().set(provider, &key).map_err(err)?;
-    shell.host.reconfigure().map_err(err)?;
+    let host = Arc::clone(&shell.host);
+    let view = tauri::async_runtime::spawn_blocking(move || {
+        host.keys().set(provider, &key)?;
+        host.reconfigure()?;
+        keys_view(&host)
+    })
+    .await
+    .map_err(|e| format!("saving the key did not finish: {e}"))?
+    .map_err(err)?;
     push_readings(&app, true);
-    keys_view(&shell.host).map_err(err)
+    Ok(view)
 }
 
 /// Removes the saved key for `provider` and stops polling it.
 #[tauri::command]
-pub fn remove_key(
+pub async fn remove_key(
     app: AppHandle<Rtauri>,
     shell: State<'_, Shell>,
     provider: String,
 ) -> std::result::Result<KeysView, String> {
     let provider = parse_provider(&provider)?;
-    shell.host.keys().delete(provider).map_err(err)?;
-    shell.host.reconfigure().map_err(err)?;
+    let host = Arc::clone(&shell.host);
+    let view = tauri::async_runtime::spawn_blocking(move || {
+        host.keys().delete(provider)?;
+        host.reconfigure()?;
+        keys_view(&host)
+    })
+    .await
+    .map_err(|e| format!("removing the key did not finish: {e}"))?
+    .map_err(err)?;
     push_readings(&app, true);
-    keys_view(&shell.host).map_err(err)
+    Ok(view)
 }
 
 /// The settings view's "Test": one request with `key` (a blank `key` tests
@@ -153,8 +171,10 @@ impl From<Usage> for TestResult {
 
 /// The releases page in the default browser (the tray's "Releases page").
 #[tauri::command]
-pub fn open_releases_page(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
-    open_releases(&app)
+pub async fn open_releases_page(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_releases(&app))
+        .await
+        .map_err(|e| format!("opening the releases page did not finish: {e}"))?
 }
 
 pub fn open_releases(app: &AppHandle<Rtauri>) -> std::result::Result<(), String> {
@@ -178,8 +198,11 @@ pub fn get_update_state(shell: State<'_, Shell>) -> UpdateView {
 /// Tray's "Install update vX": runs the official installer, which stops and
 /// relaunches this process.
 #[tauri::command]
-pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
-    update::install_in_background(&app.state::<Shell>().updates)
+pub async fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    let updates = Arc::clone(&app.state::<Shell>().updates);
+    tauri::async_runtime::spawn_blocking(move || update::install_in_background(&updates))
+        .await
+        .map_err(|e| format!("starting the update installer did not finish: {e}"))?
 }
 
 // ------------------------------------------------------ the settings window ---
@@ -187,8 +210,8 @@ pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String>
 /// The flyout's gear and empty state, the tray's "Settings": bring the
 /// settings window up (`app.rs` `open_settings` creates it on first use).
 #[tauri::command]
-pub fn open_settings(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
-    crate::app::open_settings(&app)
+pub async fn open_settings(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    crate::app::open_settings(app).await
 }
 
 /// The settings page's first paint: the shell shows the window it built
@@ -199,15 +222,22 @@ pub fn settings_ready(window: tauri::WebviewWindow<Rtauri>) {
 }
 
 // ------------------------------------------------------------ the flyout ---
-// The page knows one thing the shell cannot: whether a text field has
-// focus; and how tall its content laid out. Where the pointer is, the
-// watchdog reads for itself (`app.rs`).
+// The page knows what the shell cannot always see inside WebView2: whether a
+// text field has focus, when the WebView2 document blurs, and how tall its
+// content laid out. Where the pointer is, the watchdog reads for itself (`app.rs`).
 
 /// A text field in the page has (`editing`) or lost focus: the shell keeps
 /// an unfocused flyout up for a field in use (`app.rs`, `flyout.rs`).
 #[tauri::command]
 pub fn panel_editing(app: AppHandle<Rtauri>, editing: bool) {
     crate::app::panel_editing(&app, editing);
+}
+
+/// The flyout webview lost focus (`window.blur`): close if the window no
+/// longer holds the foreground and the click was not on the tray icon.
+#[tauri::command]
+pub fn panel_blur(app: AppHandle<Rtauri>) {
+    crate::app::panel_blur(&app);
 }
 
 /// The page's content is `height` logical px tall: the flyout is sized to

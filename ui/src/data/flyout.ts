@@ -48,16 +48,25 @@ function editing(): boolean {
 export function useFlyoutBridge(bridge: FlyoutBridge): void {
   const { mode, actions } = bridge
 
-  // Editing state → `panel_editing`. On window blur the field is released
-  // too, so a stale "editing" never holds a later hover-open up.
+  // Editing state → `panel_editing`, and document blur → `panel_blur`. On
+  // window blur any focused field is released too, so a stale "editing" never
+  // holds a later hover-open up; notifying the shell also lets it close a
+  // focused flyout at once when tao missed Focused(false) under WebView2.
   useEffect(() => {
     if (mode !== 'app') return
-    const report = () => void actions.panelEditing(editing()).catch(() => {})
+    let lastEditing = false
+    const report = () => {
+      const next = editing()
+      if (next === lastEditing) return
+      lastEditing = next
+      void actions.panelEditing(next).catch(() => {})
+    }
     // `focusout` fires before the next element is focused: read after.
     const focus = () => setTimeout(report, 0)
     const blur = () => {
       if (editing()) (document.activeElement as HTMLElement).blur()
       report()
+      void actions.panelBlur().catch(() => {})
     }
     document.addEventListener('focusin', focus)
     document.addEventListener('focusout', focus)
@@ -69,12 +78,15 @@ export function useFlyoutBridge(bridge: FlyoutBridge): void {
     }
   }, [mode, actions])
 
-  // Content height → `set_panel_height`, whenever the layout changes.
+  // Content height → `set_panel_height`, only when the height actually changes.
   useEffect(() => {
     if (mode !== 'app') return
+    let lastHeight: number | null = null
     const send = () => {
       const height = contentHeight(bridge)
-      if (height !== null) void actions.setPanelHeight(height).catch(() => {})
+      if (height === null || height === lastHeight) return
+      lastHeight = height
+      void actions.setPanelHeight(height).catch(() => {})
     }
     const observer = new ResizeObserver(send)
     if (bridge.content.current) observer.observe(bridge.content.current)

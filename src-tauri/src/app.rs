@@ -19,6 +19,7 @@
 //! Later: autostart (`tauri-plugin-autostart`), notifications when a window
 //! hits its limit.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,9 @@ use crate::host::{menu_lines, Host, UI_TICK};
 use crate::update::{self, State, Updater};
 
 const PANEL: &str = "panel";
+/// The tray icon's id (`app.tray_by_id(TRAY_ID)` — no separate mutex around it,
+/// which previously caused an AB-BA deadlock between `ui_loop` and the main thread).
+const TRAY_ID: &str = "main";
 /// The settings window ([`open_settings`]); its entry in `tauri.conf.json`
 /// has `create: false` — it is built the first time it is asked for.
 const SETTINGS: &str = "settings";
@@ -43,6 +47,9 @@ const SETTINGS: &str = "settings";
 pub const USAGE_EVENT: &str = "maxtokens:usage";
 /// Event: the updater's state moved (payload: [`update::UpdateView`]).
 pub const UPDATE_EVENT: &str = "maxtokens:update";
+/// Event sent to the flyout panel when it is shown or hidden (payload: `bool`),
+/// so the page pauses its countdown timer while hidden.
+pub const PANEL_VISIBLE_EVENT: &str = "maxtokens:panel-visible";
 /// Embedded from `assets/` (see `tools/gen_icon.py`).
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/tray.png");
 /// The panel's height until the page has laid out and said how tall it is.
@@ -50,11 +57,13 @@ const FIRST_HEIGHT: f64 = 320.0;
 /// First run (no key anywhere): open the flyout this long after the tray is
 /// up — its rect is not known the moment the icon appears.
 const FIRST_RUN_DELAY: Duration = Duration::from_millis(700);
+/// Safety net for the hidden settings window: if WebView2 delays or skips the
+/// page's `settings_ready` handshake, reveal the window anyway after this long.
+const SETTINGS_SHOW_FALLBACK: Duration = Duration::from_millis(1000);
 
 pub struct Shell {
     pub host: Arc<Host>,
     pub updates: Arc<Updater>,
-    pub tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
     /// The flyout's state machine (`flyout.rs`); moved on the main thread
     /// only (event handlers, commands, timer callbacks).
     pub flyout: Mutex<Flyout>,
@@ -62,6 +71,9 @@ pub struct Shell {
     pub height: Mutex<f64>,
     /// The close watchdog's switch: `perform` turns it with the window.
     pub gate: Arc<Gate>,
+    /// True while a background task is building the settings window, so rapid
+    /// clicks do not race to create two `"settings"` windows.
+    settings_opening: AtomicBool,
     /// The readings last sent to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
     /// reading is.
@@ -113,16 +125,17 @@ pub fn run() {
             commands::open_settings,
             commands::settings_ready,
             commands::panel_editing,
+            commands::panel_blur,
             commands::set_panel_height,
             commands::close_panel,
         ])
         .manage(Shell {
             host,
             updates,
-            tray: Mutex::new(None),
             flyout: Mutex::new(Flyout::default()),
             height: Mutex::new(FIRST_HEIGHT),
             gate: Arc::new(Gate::new()),
+            settings_opening: AtomicBool::new(false),
             pushed: Mutex::new(None),
         })
         .setup(|app| {
@@ -132,7 +145,7 @@ pub fn run() {
 
             let icon = tauri::image::Image::from_bytes(TRAY_ICON)?;
             let menu = build_menu(app.handle(), &updates.state())?;
-            let tray = TrayIconBuilder::with_id("main")
+            let _tray = TrayIconBuilder::with_id(TRAY_ID)
                 .icon(icon)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -140,23 +153,33 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => with_flyout(app, Flyout::open),
                     "settings" => {
-                        if let Err(e) = open_settings(app) {
-                            eprintln!("maxtokens: cannot open the settings window: {e}");
-                        }
+                        // Never build a WebView2 window synchronously inside a
+                        // main-thread menu callback on Windows — that deadlocks.
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(e) = open_settings(handle).await {
+                                eprintln!("maxtokens: cannot open the settings window: {e}");
+                            }
+                        });
                     }
                     "check-updates" => {
                         update::check_in_background(&app.state::<Shell>().updates);
                     }
                     "install-update" => {
                         let updates = Arc::clone(&app.state::<Shell>().updates);
-                        if let Err(e) = update::install_in_background(&updates) {
-                            eprintln!("maxtokens: cannot install the update: {e}");
-                        }
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = update::install_in_background(&updates) {
+                                eprintln!("maxtokens: cannot install the update: {e}");
+                            }
+                        });
                     }
                     "releases-page" => {
-                        if let Err(e) = commands::open_releases(app) {
-                            eprintln!("maxtokens: cannot open the releases page: {e}");
-                        }
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(e) = commands::open_releases(&handle) {
+                                eprintln!("maxtokens: cannot open the releases page: {e}");
+                            }
+                        });
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -171,11 +194,16 @@ pub fn run() {
                             button_state: MouseButtonState::Up,
                             ..
                         } => with_flyout(app, Flyout::tray_click),
+                        // Right-clicking opens the native tray context menu:
+                        // dismiss the flyout so it never lingers behind/over it.
+                        TrayIconEvent::Click {
+                            button: MouseButton::Right,
+                            ..
+                        } => with_flyout(app, Flyout::dismiss),
                         _ => {}
                     }
                 })
                 .build(app)?;
-            *app.state::<Shell>().tray.lock().unwrap() = Some(tray);
 
             // The close watchdog: one thread for the life of the app,
             // parked until the flyout is first shown.
@@ -187,7 +215,7 @@ pub fn run() {
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("maxtokens-ui".into())
-                .spawn(move || ui_loop(handle, host, updates))?;
+                .spawn(move || ui_loop(handle, updates))?;
 
             // First run — no key in the environment or the store: bring the
             // flyout up once so **Add API key** is one click away, as the
@@ -231,11 +259,17 @@ pub fn run() {
                 // The user clicked inside (a hover-open takes no focus):
                 // from now on the flyout stays until dismissed.
                 WindowEvent::Focused(true) => with_flyout(app, Flyout::focus_gained),
-                // A click outside, Alt-Tab: close — unless the cursor is on
-                // the tray icon, i.e. the click that took the focus is the
-                // icon's own and its toggle is about to decide.
+                // A click outside, Alt-Tab: close — unless the window still
+                // holds the foreground (Win32 focus moved to the WebView2
+                // child when clicking inside) or the cursor is on the tray
+                // icon (the icon's own click is about to toggle).
                 WindowEvent::Focused(false) => {
-                    with_flyout(app, |f| f.focus_lost(cursor_on_icon(app)))
+                    if let Some(panel) = app.get_webview_window(PANEL) {
+                        if foreground(&panel) == Some(true) {
+                            return;
+                        }
+                    }
+                    with_flyout(app, |f| f.focus_lost(cursor_on_icon(app)));
                 }
                 _ => {}
             }
@@ -297,9 +331,11 @@ fn perform(app: &AppHandle<Rtauri>, step: Step) {
         Action::Show { focus } => {
             show_panel(app, focus);
             app.state::<Shell>().gate.set(true);
+            let _ = app.emit_to(PANEL, PANEL_VISIBLE_EVENT, true);
         }
         Action::Hide => {
             app.state::<Shell>().gate.set(false);
+            let _ = app.emit_to(PANEL, PANEL_VISIBLE_EVENT, false);
             if let Some(panel) = app.get_webview_window(PANEL) {
                 let _ = panel.hide();
             }
@@ -339,16 +375,25 @@ fn start_watchdog(app: &AppHandle<Rtauri>, gate: Arc<Gate>) -> std::io::Result<(
         .name("maxtokens-watchdog".into())
         .spawn(move || loop {
             gate.wait_shown();
-            let tick = handle.clone();
-            let _ = handle.run_on_main_thread(move || watchdog_tick(&tick));
             std::thread::sleep(flyout::POLL);
+            if !gate.is_shown() {
+                continue;
+            }
+            let tick = handle.clone();
+            if handle
+                .run_on_main_thread(move || watchdog_tick(&tick))
+                .is_err()
+            {
+                break;
+            }
         })?;
     Ok(())
 }
 
 /// One poll: the cursor against the panel's outer rect (frame included)
 /// and the tray icon's, and whether the window has the foreground, into
-/// [`Flyout::poll`] — which closes an unfocused flyout the cursor has left.
+/// [`Flyout::poll`] — which closes a flyout that lost focus or an unfocused
+/// flyout the cursor has left.
 fn watchdog_tick(app: &AppHandle<Rtauri>) {
     let Some(panel) = app.get_webview_window(PANEL) else {
         return;
@@ -367,7 +412,21 @@ fn watchdog_tick(app: &AppHandle<Rtauri>) {
         w: size.width as i32,
         h: size.height as i32,
     };
-    let icon = icon_rect(app);
+    let on_panel = outer.contains(cursor.x, cursor.y);
+    let seen_foreground = app
+        .state::<Shell>()
+        .flyout
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .has_seen_foreground();
+    // `icon_rect` calls Shell_NotifyIconGetRect (an RPC to explorer.exe).
+    // Skip it while the flyout has foreground or the cursor is on an unfocused
+    // panel; query it only when the cursor left the panel or focus just dropped.
+    let icon = if !focused && (!on_panel || seen_foreground) {
+        icon_rect(app)
+    } else {
+        None
+    };
     with_flyout(app, |f| {
         f.poll((cursor.x, cursor.y), outer, icon, focused, Instant::now())
     });
@@ -446,9 +505,15 @@ fn layout(app: &AppHandle<Rtauri>, panel: &tauri::WebviewWindow<Rtauri>) {
         let (x, y) = flyout::place(icon, work, client, frame, gap);
         PhysicalPosition::new(x, y)
     };
-    let _ = panel.set_position(at(frame_of(panel)));
+    let first = at(frame_of(panel));
+    if panel.outer_position().ok() != Some(first) {
+        let _ = panel.set_position(first);
+    }
     set_client_size(panel, client);
-    let _ = panel.set_position(at(frame_of(panel)));
+    let final_pos = at(frame_of(panel));
+    if panel.outer_position().ok() != Some(final_pos) {
+        let _ = panel.set_position(final_pos);
+    }
 }
 
 /// Makes the panel's client area exactly `size` (physical px). `set_size`
@@ -458,6 +523,11 @@ fn layout(app: &AppHandle<Rtauri>, panel: &tauri::WebviewWindow<Rtauri>) {
 /// pixel. So the client area is read back once and any difference asked
 /// for; a second ask is never needed, the window sizes linearly.
 fn set_client_size(panel: &tauri::WebviewWindow<Rtauri>, size: (i32, i32)) {
+    if let Ok(inner) = panel.inner_size() {
+        if inner.width as i32 == size.0 && inner.height as i32 == size.1 {
+            return;
+        }
+    }
     let ask = |(w, h): (i32, i32)| {
         let _ = panel.set_size(PhysicalSize::new(w.max(1) as u32, h.max(1) as u32));
     };
@@ -487,9 +557,8 @@ fn frame_of(panel: &tauri::WebviewWindow<Rtauri>) -> flyout::Frame {
 /// overflow area, or restarting, otherwise). Physical pixels; a logical rect
 /// (not what the tray reports) is taken at face value.
 fn icon_rect(app: &AppHandle<Rtauri>) -> Option<Rect> {
-    let shell = app.state::<Shell>();
-    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
-    let rect = tray.as_ref()?.rect().ok()??;
+    let tray = app.tray_by_id(TRAY_ID)?;
+    let rect = tray.rect().ok()??;
     // `to_physical` is the identity on a physical rect and scales a logical one.
     let position: PhysicalPosition<i32> = rect.position.to_physical(1.0);
     let size: PhysicalSize<u32> = rect.size.to_physical(1.0);
@@ -555,11 +624,34 @@ pub(crate) fn panel_editing(app: &AppHandle<Rtauri>, editing: bool) {
     with_flyout(app, |f| f.editing(editing));
 }
 
+/// The page's `window.blur`: on Windows, WebView2's child HWND owns keyboard
+/// focus, so tao can miss `WindowEvent::Focused(false)` when the user clicks
+/// another app or Alt-Tabs. Verify against the real foreground window and
+/// close immediately unless the click was on the tray icon itself.
+pub(crate) fn panel_blur(app: &AppHandle<Rtauri>) {
+    let Some(panel) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    if foreground(&panel) != Some(true) {
+        with_flyout(app, |f| f.focus_lost(cursor_on_icon(app)));
+    }
+}
+
 /// The page's `set_panel_height`: how tall its content is (logical px).
-/// Applied the next time the flyout is placed — or now, while it is up.
+/// Applied the next time the flyout is placed — or now, while it is up —
+/// skipping no-op updates so steady-state renders never thrash Win32 layout.
 pub(crate) fn set_panel_height(app: &AppHandle<Rtauri>, height: f64) {
+    let height = height.max(0.0);
     let shell = app.state::<Shell>();
-    *shell.height.lock().unwrap_or_else(|e| e.into_inner()) = height.max(0.0);
+    let changed = {
+        let mut current = shell.height.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = (*current - height).abs() > 0.01;
+        *current = height;
+        changed
+    };
+    if !changed {
+        return;
+    }
     if !shell
         .flyout
         .lock()
@@ -580,18 +672,55 @@ pub(crate) fn close_panel(app: &AppHandle<Rtauri>) {
 
 // ------------------------------------------------------- settings window ----
 
+/// Clears `Shell::settings_opening` when dropped so a failure or early return
+/// can never wedge future attempts to open the settings window.
+struct OpeningGuard(AppHandle<Rtauri>);
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.0
+            .state::<Shell>()
+            .settings_opening
+            .store(false, Ordering::Release);
+    }
+}
+
 /// Brings the settings window up: created from its `tauri.conf.json` entry
 /// the first time (hidden — the window-state plugin restores where it was
-/// and how big), or shown and focused when it already exists (a second
-/// click while its first paint is still on its way). Closing it destroys
-/// it, so the next call builds it again; only one exists at a time.
-pub(crate) fn open_settings(app: &AppHandle<Rtauri>) -> Result<(), String> {
+/// and how big), or shown and focused when it already exists. Closing it
+/// destroys it, so the next call builds it again; only one exists at a time.
+///
+/// Async on purpose: on Windows, calling `WebviewWindowBuilder::build()`
+/// synchronously inside a main-thread command or tray menu event deadlocks
+/// WebView2 / tao's event loop.
+pub(crate) async fn open_settings(app: AppHandle<Rtauri>) -> Result<(), String> {
+    let dismiss_handle = app.clone();
+    let _ = app.run_on_main_thread(move || with_flyout(&dismiss_handle, Flyout::dismiss));
+
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         return Ok(());
     }
+
+    let shell = app.state::<Shell>();
+    if shell
+        .settings_opening
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = OpeningGuard(app.clone());
+
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
     let config = app
         .config()
         .app
@@ -600,10 +729,34 @@ pub(crate) fn open_settings(app: &AppHandle<Rtauri>) -> Result<(), String> {
         .find(|w| w.label == SETTINGS)
         .cloned()
         .ok_or_else(|| format!("the `{SETTINGS}` window is not in tauri.conf.json"))?;
-    WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|builder| builder.build())
-        .map(|_| ())
-        .map_err(|e| format!("cannot create the settings window: {e}"))
+
+    let app_build = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        WebviewWindowBuilder::from_config(&app_build, &config).and_then(|builder| builder.build())
+    })
+    .await
+    .map_err(|e| format!("cannot create the settings window: {e}"))?
+    .map_err(|e| format!("cannot create the settings window: {e}"))?;
+
+    // Safety net: the settings page calls `settings_ready` after first paint
+    // to avoid a white flash in dark mode. If WebView2 ever throttles a hidden
+    // window or JS fails before signaling ready, reveal it after a short grace
+    // so it can never remain invisibly stuck.
+    let fallback_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(SETTINGS_SHOW_FALLBACK);
+        let handle = fallback_app.clone();
+        let _ = fallback_app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_webview_window(SETTINGS) {
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
+        });
+    });
+
+    Ok(())
 }
 
 /// The settings page's `settings_ready`: its first paint is done, so the
@@ -618,62 +771,72 @@ pub(crate) fn settings_ready(window: &WebviewWindow<Rtauri>) {
     let _ = window.set_focus();
 }
 
-fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {
+fn ui_loop(app: AppHandle<Rtauri>, updates: Arc<Updater>) {
     // `None` forces one rebuild: the startup check may land while we run,
     // and with no provider keys the readings never change.
     let mut revision = None;
     loop {
-        let changed = push_readings(&app, false);
+        let sent = push_readings(&app, false);
         let current = updates.revision();
         let moved = revision != Some(current);
         if moved {
             revision = Some(current);
-            let _ = app.emit(UPDATE_EVENT, update::view(&updates.state()));
-            rebuild_menu(&app, &updates);
+            let state = updates.state();
+            let _ = app.emit(UPDATE_EVENT, update::view(&state));
+            if !rebuild_menu(&app, state) {
+                break;
+            }
         }
-        if changed {
-            set_tooltip(&app, &host);
+        if let Some(snapshot) = sent {
+            let text = crate::host::tooltip(&snapshot.usage, snapshot.startup_error.as_deref());
+            if !set_tooltip(&app, text) {
+                break;
+            }
         }
         std::thread::sleep(UI_TICK);
     }
 }
 
-fn rebuild_menu(app: &AppHandle<Rtauri>, updates: &Updater) {
-    let shell = app.state::<Shell>();
-    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(tray) = tray.as_ref() else {
-        return;
-    };
-    match build_menu(app, &updates.state()) {
-        Ok(menu) => {
-            let _ = tray.set_menu(Some(menu));
+fn rebuild_menu(app: &AppHandle<Rtauri>, state: State) -> bool {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(tray) = handle.tray_by_id(TRAY_ID) else {
+            return;
+        };
+        match build_menu(&handle, &state) {
+            Ok(menu) => {
+                let _ = tray.set_menu(Some(menu));
+            }
+            Err(e) => eprintln!("maxtokens: rebuilding the tray menu failed: {e}"),
         }
-        Err(e) => eprintln!("maxtokens: rebuilding the tray menu failed: {e}"),
-    }
+    })
+    .is_ok()
 }
 
-fn set_tooltip(app: &AppHandle<Rtauri>, host: &Host) {
-    let shell = app.state::<Shell>();
-    let tray = shell.tray.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(tray) = tray.as_ref() {
-        let _ = tray.set_tooltip(Some(host_tooltip(host)));
-    }
+fn set_tooltip(app: &AppHandle<Rtauri>, text: String) -> bool {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Some(tray) = handle.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(text));
+        }
+    })
+    .is_ok()
 }
 
 /// Sends the readings to the page unless they match the last push (or
-/// `force`). Returns whether anything was sent.
-pub(crate) fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> bool {
+/// `force`). Returns the snapshot when anything was sent.
+pub(crate) fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> Option<Snapshot> {
     let shell = app.state::<Shell>();
     let snapshot = commands::snapshot(&shell.host);
     {
         let mut pushed = shell.pushed.lock().unwrap_or_else(|e| e.into_inner());
         if !force && pushed.as_ref() == Some(&snapshot) {
-            return false;
+            return None;
         }
         *pushed = Some(snapshot.clone());
     }
-    if let Err(e) = app.emit(USAGE_EVENT, snapshot) {
+    if let Err(e) = app.emit(USAGE_EVENT, snapshot.clone()) {
         eprintln!("maxtokens: sending the readings to the window failed: {e}");
     }
-    true
+    Some(snapshot)
 }

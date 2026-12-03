@@ -5,7 +5,7 @@
 // away entirely (npm run build && grep -c demo dist/assets/*.js → 0).
 // Both windows (data/routes.ts) use the same hook and pick what they show.
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { demoBackend } from './demo'
 import {
   isTauri,
@@ -43,31 +43,46 @@ export interface AppActions {
   /** The settings page's first paint: the shell shows its window. */
   settingsReady(): Promise<void>
   /** The flyout hooks (ipc.ts `Backend`): whether a text field has focus,
-   * content height, Esc. No-ops outside the shell. */
+   * document blur, content height, Esc. No-ops outside the shell. */
   panelEditing(editing: boolean): Promise<void>
+  panelBlur(): Promise<void>
   setPanelHeight(height: number): Promise<void>
   closePanel(): Promise<void>
 }
 
+export interface UseAppOptions {
+  /** Whether to tick `now` every second while visible (the flyout's countdowns
+   * and reading age). Disabled on the settings page, which never reads `now`. */
+  tick?: boolean
+  /** Whether to fetch and subscribe to usage snapshots. */
+  loadUsage?: boolean
+}
+
 export interface AppData {
   mode: Mode
-  /** Milliseconds, ticking once a second (countdowns and age). */
+  /** Milliseconds, ticking once a second while visible (countdowns and age). */
   now: number
   snapshot: Snapshot | null
   keys: KeysView | null
+  keysError: string | null
   update: UpdateView | null
   actions: AppActions
 }
 
 /** Connects to the backend once, keeps the readings, keys and updater state
  * current (events), and exposes the commands as promises. */
-export function useApp(): AppData {
+export function useApp(options: UseAppOptions = {}): AppData {
+  const { tick = true, loadUsage = true } = options
   const backend = useRef<Backend | null>(null)
   const [mode, setMode] = useState<Mode>('loading')
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [keys, setKeys] = useState<KeysView | null>(null)
+  const [keysError, setKeysError] = useState<string | null>(null)
   const [update, setUpdate] = useState<UpdateView | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  // In the tray app the flyout starts hidden; pause the 1 s timer until the
+  // shell shows it (in demo mode in a browser tab it is visible right away).
+  const [panelVisible, setPanelVisible] = useState(() => !isTauri())
 
   useEffect(() => {
     let disposed = false
@@ -79,47 +94,106 @@ export function useApp(): AppData {
         setMode('none')
         return
       }
-      const [snap, k, u] = await Promise.all([b.getUsage(), b.getKeys(), b.getUpdateState()])
+      const [snapRes, keysRes, updateRes] = await Promise.allSettled([
+        loadUsage ? b.getUsage() : Promise.resolve(null),
+        b.getKeys(),
+        b.getUpdateState(),
+      ])
       if (disposed) return
-      setSnapshot(snap)
-      setKeys(k)
-      setUpdate(u)
+      if (snapRes.status === 'fulfilled' && snapRes.value) setSnapshot(snapRes.value)
+      if (keysRes.status === 'fulfilled') {
+        setKeys(keysRes.value)
+        setKeysError(null)
+      } else {
+        setKeysError(keysRes.reason instanceof Error ? keysRes.reason.message : String(keysRes.reason))
+      }
+      if (updateRes.status === 'fulfilled') setUpdate(updateRes.value)
       setMode(b.mode)
-      unlisten.push(
-        await b.onUsage((s) => setSnapshot(s)),
-        await b.onUpdate((v) => setUpdate(v)),
-      )
+      if (loadUsage) {
+        unlisten.push(
+          await b.onUsage((s) => {
+            setSnapshot(s)
+            if (tick) setNow(Date.now())
+          }),
+        )
+      }
+      unlisten.push(await b.onUpdate((v) => setUpdate(v)))
+      if (tick && b.mode === 'app') {
+        unlisten.push(
+          await b.onPanelVisible((visible) => {
+            setPanelVisible(visible)
+            if (visible) setNow(Date.now())
+          }),
+        )
+      }
     })
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => {
       disposed = true
       unlisten.forEach((f) => f())
+    }
+  }, [tick, loadUsage])
+
+  // Only tick `now` when the page actually needs it and is visible — zero
+  // background React renders while the flyout is hidden or on SettingsPage.
+  useEffect(() => {
+    if (!tick || !panelVisible) return
+    let timer: number | null = null
+    const start = () => {
+      if (timer !== null || document.hidden) return
+      setNow(Date.now())
+      timer = window.setInterval(() => setNow(Date.now()), 1000)
+    }
+    const stop = () => {
+      if (timer === null) return
       window.clearInterval(timer)
+      timer = null
+    }
+    const onVisibility = () => {
+      if (document.hidden) stop()
+      else start()
+    }
+    start()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stop()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [tick, panelVisible])
+
+  // Stable reference across renders so `useFlyoutBridge` and `SettingsPage`
+  // effects never tear down and re-run on `now` / state updates.
+  const actions = useMemo<AppActions>(() => {
+    const b = (): Backend => {
+      if (!backend.current) throw new Error('The MaxTokens shell is not connected.')
+      return backend.current
+    }
+    return {
+      refresh: async () => {
+        const s = await b().refresh()
+        setSnapshot(s)
+      },
+      setKey: async (provider, key) => {
+        const next = await b().setKey(provider, key)
+        setKeys(next)
+        setKeysError(null)
+      },
+      removeKey: async (provider) => {
+        const next = await b().removeKey(provider)
+        setKeys(next)
+        setKeysError(null)
+      },
+      testKey: (provider, key) => b().testKey(provider, key),
+      checkForUpdates: async () => b().checkForUpdates(),
+      installUpdate: async () => b().installUpdate(),
+      openReleasesPage: async () => b().openReleasesPage(),
+      openSettings: async () => b().openSettings(),
+      settingsReady: async () => b().settingsReady(),
+      panelEditing: async (editing) => b().panelEditing(editing),
+      panelBlur: async () => b().panelBlur(),
+      setPanelHeight: async (height) => b().setPanelHeight(height),
+      closePanel: async () => b().closePanel(),
     }
   }, [])
 
-  const b = (): Backend => {
-    if (!backend.current) throw new Error('The MaxTokens shell is not connected.')
-    return backend.current
-  }
-
-  const actions: AppActions = {
-    refresh: async () => {
-      const s = await b().refresh()
-      setSnapshot(s)
-    },
-    setKey: async (provider, key) => setKeys(await b().setKey(provider, key)),
-    removeKey: async (provider) => setKeys(await b().removeKey(provider)),
-    testKey: (provider, key) => b().testKey(provider, key),
-    checkForUpdates: async () => b().checkForUpdates(),
-    installUpdate: async () => b().installUpdate(),
-    openReleasesPage: async () => b().openReleasesPage(),
-    openSettings: async () => b().openSettings(),
-    settingsReady: async () => b().settingsReady(),
-    panelEditing: async (editing) => b().panelEditing(editing),
-    setPanelHeight: async (height) => b().setPanelHeight(height),
-    closePanel: async () => b().closePanel(),
-  }
-
-  return { mode, now, snapshot, keys, update, actions }
+  return { mode, now, snapshot, keys, keysError, update, actions }
 }

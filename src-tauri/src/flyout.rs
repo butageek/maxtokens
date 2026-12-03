@@ -208,6 +208,12 @@ impl Step {
 pub struct Flyout {
     visible: bool,
     focused: bool,
+    /// Whether the window has actually been observed with the foreground since
+    /// it was shown (via `focus_gained` or a `poll` with `focused == true`).
+    /// Distinguishes a real focus loss (Alt-Tab / click outside where tao
+    /// missed `Focused(false)` because WebView2 owned focus) from an `open()`
+    /// that Windows refused to activate.
+    seen_foreground: bool,
     on_icon: bool,
     on_panel: bool,
     editing: bool,
@@ -222,6 +228,11 @@ pub struct Flyout {
 impl Flyout {
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// True once the shown flyout has been observed in the foreground.
+    pub fn has_seen_foreground(&self) -> bool {
+        self.visible && self.focused && self.seen_foreground
     }
 
     /// Pointer entered the tray icon: arm the hover-open timer unless the
@@ -288,9 +299,23 @@ impl Flyout {
         if !self.visible {
             return Step::nothing();
         }
+        let lost_foreground = self.focused && self.seen_foreground && !focused;
         self.on_panel = panel.contains(cursor.0, cursor.1);
         self.on_icon = icon.is_some_and(|rect| rect.contains(cursor.0, cursor.1));
         self.focused = focused;
+        if focused {
+            self.seen_foreground = true;
+        }
+        if lost_foreground {
+            if !self.on_icon {
+                self.hidden();
+                return Step::hide();
+            }
+            // Focus went to the tray icon itself (left-click toggle or right-click
+            // menu): wait for the tray click instead of fighting it, and stop
+            // treating the flyout as foregrounded.
+            self.seen_foreground = false;
+        }
         if self.kept_up() {
             self.left_at = None;
             return Step::nothing();
@@ -312,6 +337,7 @@ impl Flyout {
     /// on it stays until dismissed.
     pub fn focus_gained(&mut self) -> Step {
         self.focused = true;
+        self.seen_foreground = true;
         self.left_at = None;
         Step::nothing()
     }
@@ -322,6 +348,7 @@ impl Flyout {
     /// that decide.
     pub fn focus_lost(&mut self, over_icon: bool) -> Step {
         self.focused = false;
+        self.seen_foreground = false;
         if !self.visible || over_icon {
             return Step::nothing();
         }
@@ -370,6 +397,7 @@ impl Flyout {
     pub fn hidden(&mut self) {
         self.visible = false;
         self.focused = false;
+        self.seen_foreground = false;
         self.on_panel = false;
         self.editing = false;
         self.left_at = None;
@@ -402,6 +430,11 @@ impl Gate {
         if shown {
             self.wake.notify_all();
         }
+    }
+
+    /// Whether the flyout is currently shown.
+    pub fn is_shown(&self) -> bool {
+        *self.shown.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Blocks until the flyout is shown.
@@ -613,23 +646,41 @@ mod tests {
 
     #[test]
     fn a_focus_loss_nobody_announced_is_seen_by_the_poll() {
-        // Opened on purpose with the foreground, then the user clicks
-        // another application and no Focused(false) arrives: the watchdog
-        // reads the foreground instead of trusting the flag, and the flyout
-        // goes the way a hover-opened one does.
         let mut f = Flyout::default();
-        f.open();
         let t0 = Instant::now();
-        assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
-        assert!(hides(poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE)));
-        assert!(!f.is_visible());
-        // With the cursor kept on the panel it stays a hover flyout: up.
+        // Opened on purpose and observed in the foreground, then the user
+        // Alt-Tabs or clicks another window and no Focused(false) arrives
+        // (WebView2 child owned Win32 focus): the poll hides it at once —
+        // even when the cursor stayed over the panel.
         f.open();
-        assert_eq!(
-            poll(&mut f, ON_PANEL, t0 + Duration::from_secs(1)),
-            Step::nothing()
-        );
+        assert_eq!(poll_focused(&mut f, ON_PANEL, t0), Step::nothing());
+        assert!(f.has_seen_foreground());
+        assert!(hides(poll(&mut f, ON_PANEL, t0 + POLL)));
+        assert!(!f.is_visible());
+
+        // Same after a hover-open that the user clicked inside.
+        hover_open(&mut f);
+        assert_eq!(f.focus_gained(), Step::nothing());
+        assert!(hides(poll(&mut f, ELSEWHERE, t0 + Duration::from_secs(1))));
+        assert!(!f.is_visible());
+
+        // Focus lost while the cursor is on the tray icon waits for the click
+        // toggle instead of hiding underneath it.
+        f.open();
+        assert_eq!(poll_focused(&mut f, ON_PANEL, t0), Step::nothing());
+        assert_eq!(poll(&mut f, ON_ICON, t0 + POLL), Step::nothing());
         assert!(f.is_visible());
+        assert!(hides(f.tray_click()));
+
+        // An open that Windows never gave the foreground to (e.g. first-run
+        // while the user is in another app) does not flash-close if the cursor
+        // is on it, and closes after LEAVE_CLOSE when the cursor is elsewhere.
+        f.open();
+        assert_eq!(poll(&mut f, ON_PANEL, t0), Step::nothing());
+        assert!(f.is_visible());
+        assert_eq!(poll(&mut f, ELSEWHERE, t0 + POLL), Step::nothing());
+        assert!(hides(poll(&mut f, ELSEWHERE, t0 + POLL + LEAVE_CLOSE)));
+        assert!(!f.is_visible());
     }
 
     #[test]

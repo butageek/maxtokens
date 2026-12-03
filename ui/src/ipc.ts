@@ -85,11 +85,15 @@ export interface Backend {
   /** Calls `cb` whenever the readings change; resolves to the unlistener. */
   onUsage(cb: (snapshot: Snapshot) => void): Promise<UnlistenFn>
   onUpdate(cb: (view: UpdateView) => void): Promise<UnlistenFn>
+  /** Calls `cb` when the flyout window is shown or hidden by the shell. */
+  onPanelVisible(cb: (visible: boolean) => void): Promise<UnlistenFn>
   /** The flyout's side of the shell (src-tauri `app.rs`): the page reports
    * whether a text field has focus (the shell keeps an unfocused flyout up
-   * for it), how tall it laid out, and hands Esc over. Where the pointer is,
-   * the shell's watchdog reads for itself. */
+   * for it), when the webview document blurs, how tall it laid out, and hands
+   * Esc over. Where the pointer is, the shell's watchdog reads for itself. */
   panelEditing(editing: boolean): Promise<void>
+  /** WebView2 `window.blur`: close immediately if the flyout lost foreground. */
+  panelBlur(): Promise<void>
   /** The page's content is `height` CSS px tall: the flyout is sized to fit. */
   setPanelHeight(height: number): Promise<void>
   /** Esc: close the flyout. */
@@ -99,6 +103,7 @@ export interface Backend {
 /** Event names (src-tauri `app.rs`). */
 export const USAGE_EVENT = 'maxtokens:usage'
 export const UPDATE_EVENT = 'maxtokens:update'
+export const PANEL_VISIBLE_EVENT = 'maxtokens:panel-visible'
 
 /** Running inside the MaxTokens shell (WebView2): typed `invoke`s and `listen`s. */
 export const tauriBackend: Backend = {
@@ -117,7 +122,9 @@ export const tauriBackend: Backend = {
   settingsReady: () => invoke<void>('settings_ready'),
   onUsage: (cb) => listen<Snapshot>(USAGE_EVENT, (event) => cb(event.payload)),
   onUpdate: (cb) => listen<UpdateView>(UPDATE_EVENT, (event) => cb(event.payload)),
+  onPanelVisible: (cb) => listen<boolean>(PANEL_VISIBLE_EVENT, (event) => cb(event.payload)),
   panelEditing: (editing) => invoke<void>('panel_editing', { editing }),
+  panelBlur: () => invoke<void>('panel_blur'),
   setPanelHeight: (height) => invoke<void>('set_panel_height', { height }),
   closePanel: () => invoke<void>('close_panel'),
 }

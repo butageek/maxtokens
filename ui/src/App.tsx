@@ -40,14 +40,20 @@ export default function App() {
       ) : (
         <div className="flex-1 overflow-y-auto">
           <div ref={content}>
-            <AppBar usage={usage} now={app.now} refreshing={refreshing} onRefresh={() => void refresh()} onSettings={() => void app.actions.openSettings()} />
+            <AppBar
+              usage={usage}
+              now={app.now}
+              refreshing={refreshing}
+              onRefresh={() => void refresh()}
+              onSettings={() => void app.actions.openSettings().catch(() => {})}
+            />
             {app.snapshot?.startup_error && (
               <div className="px-3 pb-2">
                 <MessageBar intent="danger">{app.snapshot.startup_error}</MessageBar>
               </div>
             )}
             {app.snapshot && usage.length === 0 ? (
-              <EmptyState store={app.keys?.store ?? null} onAdd={() => void app.actions.openSettings()} />
+              <EmptyState store={app.keys?.store ?? null} onAdd={() => void app.actions.openSettings().catch(() => {})} />
             ) : (
               <ProviderList usage={usage} now={app.now} />
             )}

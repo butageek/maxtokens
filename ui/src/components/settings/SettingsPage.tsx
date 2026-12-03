@@ -4,20 +4,24 @@
 // A decorated, resizable window with ordinary scrollbars — room the flyout's
 // slide-over never had.
 
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { About } from './About'
 import { Providers } from './Providers'
 import { NotInApp } from '@/components/flyout/NotInApp'
+import { MessageBar } from '@/components/fluent/message-bar'
 import { Separator } from '@/components/ui/separator'
 import { useApp } from '@/data/source'
 
 export function SettingsPage() {
-  const app = useApp()
+  const app = useApp({ tick: false, loadUsage: false })
   const { mode, actions } = app
+  const sentReady = useRef(false)
 
   useEffect(() => {
-    if (mode === 'app') void actions.settingsReady().catch(() => {})
+    if (mode !== 'app' || sentReady.current) return
+    sentReady.current = true
+    void actions.settingsReady().catch(() => {})
   }, [mode, actions])
 
   return (
@@ -31,6 +35,7 @@ export function SettingsPage() {
           <NotInApp />
         ) : (
           <>
+            {app.keysError && <MessageBar intent="danger">{app.keysError}</MessageBar>}
             {app.keys && <Providers keys={app.keys} actions={actions} />}
             <Separator />
             <About update={app.update} actions={actions} />

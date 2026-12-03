@@ -116,10 +116,17 @@ export function shortError(text: string): string {
   return text.replace(/https?:\/\/[^\s/,;:()[\]{}]+(?:\/[^\s,;:()[\]{}]*)*/g, (url) => new URL(url).host)
 }
 
+const CLOCK_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+})
+
 /** Local time "Nov 21, 14:05" for a reset stamp's tooltip. */
 export function clock(iso: string | null | undefined): string | null {
   if (!iso) return null
   const at = Date.parse(iso)
   if (Number.isNaN(at)) return null
-  return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return CLOCK_FORMAT.format(at)
 }

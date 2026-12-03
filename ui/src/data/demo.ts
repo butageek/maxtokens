@@ -62,8 +62,8 @@ const NAMES: Record<ProviderId, string> = {
   'opencode-go': 'OpenCode Go',
 }
 
-const CURRENT = '0.4.0'
-const NEXT = '0.4.1'
+const CURRENT = '0.4.1'
+const NEXT = '0.4.2'
 
 export function demoBackend(): Backend {
   const flags = hashFlags()
@@ -138,8 +138,10 @@ export function demoBackend(): Backend {
       return () => clearInterval(timer)
     },
     onUpdate: async () => () => {},
+    onPanelVisible: async () => () => {},
     // A browser tab is no flyout: the shell-side hooks are no-ops here.
     panelEditing: async () => {},
+    panelBlur: async () => {},
     setPanelHeight: async () => {},
     closePanel: async () => {},
   }
