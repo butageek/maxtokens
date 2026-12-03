@@ -46,6 +46,7 @@ Windows: `setx ZAI_API_KEY <key>` then a new terminal.
 ```bash
 cargo fmt --all && cargo clippy --workspace --exclude maxtokens --all-targets -- -D warnings
 cargo test --workspace --exclude maxtokens
+python3 -m unittest discover -s tools/tests   # the release gate's own tests
 cd ui && npm ci && npm test && npm run build && cd ..
 cargo clippy --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings
 cargo run -p usage-cli -- --json                   # maxtokens-cli, reads the *_API_KEY variables
@@ -83,8 +84,12 @@ install unit and the official installer is the upgrader**; the tray app's
   builds on `windows-latest` **MSVC** with the static CRT
   (`RUSTFLAGS=-C target-feature=+crt-static`: user machines may lack the VC++
   redistributable), refuses an exe that imports a DLL we do not ship
-  (`tools/check_dll_imports.py` — VCRUNTIME140/MSVCP140, or WebView2Loader from
-  a mingw build), packages with `tools/package.py` (Python's `zipfile`; the
+  (`tools/check_dll_imports.py` — an allowlist of Windows system DLLs, exact
+  names, plus `api-ms-win-*`/`ext-ms-*` API sets; VCRUNTIME140/MSVCP140,
+  WebView2Loader from a mingw build or any third-party DLL fails the job;
+  its parser and allowlist are unit-tested on synthetic PEs, stdlib
+  `unittest`, `python3 -m unittest discover -s tools/tests`, run in ci.yml),
+  packages with `tools/package.py` (Python's `zipfile`; the
   `tar` on a Windows runner under `shell: bash` is GNU tar and does not make
   zips; the archive is read back with `testzip()`), and publishes
   `maxtokens-<version>-win64.zip` (the exe + LICENSE + README),
