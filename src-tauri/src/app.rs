@@ -1,8 +1,8 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
-//! menu, a hidden panel window that toggles from the tray, a thread that
-//! pushes new readings into the page, and the in-app updater's wiring
-//! (checks and installs run off the UI thread; the menu follows
-//! [`update::State`]).
+//! menu, a real window (native title bar, resizable, position and size
+//! remembered; closed to the tray), a thread that pushes new readings into
+//! the page, and the in-app updater's wiring (checks and installs run off the
+//! UI thread; the menu follows [`update::State`]).
 //!
 //! Rust → UI bridge: the page exposes `window.__MAXTOKENS__` (a `Usage[]`);
 //! after every change we assign it and dispatch `maxtokens:usage` on
@@ -13,12 +13,13 @@
 //! the tray icon (`TrayIcon::rect`), notifications when a window hits its limit.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
+use tauri_plugin_window_state::StateFlags;
 use usage_core::model::Usage;
 
 use crate::host::{menu_lines, Host, UI_TICK};
@@ -37,14 +38,7 @@ struct Shell {
     /// unchanged readings are not re-sent — but the very first, even empty,
     /// reading is (it must replace the page's demo data).
     pushed: Mutex<Option<Vec<Usage>>>,
-    /// When the panel was last hidden by losing focus: a tray click that
-    /// arrives right after that (the click itself stole the focus) must not
-    /// re-open it.
-    hidden_at: Mutex<Option<Instant>>,
 }
-
-/// Tray clicks within this window after a blur-hide are treated as "close".
-const BLUR_GRACE: Duration = Duration::from_millis(350);
 
 type Rtauri = tauri::Wry;
 
@@ -65,12 +59,19 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_opener::init())
+        // The window is a real window: where the user left it, as big as they
+        // made it. Visibility is not restored — the window opens on every
+        // launch (tauri.conf.json), and closing it only hides it to the tray.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION)
+                .build(),
+        )
         .manage(Shell {
             host,
             updates,
             tray: Mutex::new(None),
             pushed: Mutex::new(None),
-            hidden_at: Mutex::new(None),
         })
         .setup(|app| {
             let shell = app.state::<Shell>();
@@ -90,7 +91,7 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .tooltip(host_tooltip(&host))
                 .on_menu_event(|app, event| match event.id().as_ref() {
-                    "toggle" => toggle_panel(app),
+                    "toggle" => show_panel(app),
                     "refresh" => refresh(app),
                     "check-updates" => {
                         update::check_in_background(&app.state::<Shell>().updates);
@@ -122,11 +123,8 @@ pub fn run() {
                 .build(app)?;
             *app.state::<Shell>().tray.lock().unwrap() = Some(tray);
 
-            // The panel is created hidden by tauri.conf.json; place it and prime
-            // it with whatever we have once the page is up.
-            if let Some(panel) = app.get_webview_window(PANEL) {
-                let _ = panel.center();
-            }
+            // The window (tauri.conf.json: centered the first time, the
+            // window-state plugin restores it afterwards) opens on launch.
 
             let handle = app.handle().clone();
             std::thread::Builder::new()
@@ -145,19 +143,13 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
+            // The close button hides the window to the tray: the app keeps
+            // running (the tray icon and its menu stay), and Quit — only from
+            // the tray menu — is what ends it. See the window's note in
+            // AGENTS.md "Window rules".
             WindowEvent::CloseRequested { api, .. } if window.label() == PANEL => {
-                // Closing the panel hides it; the app lives in the tray.
                 api.prevent_close();
                 let _ = window.hide();
-            }
-            // Popover behaviour: clicking elsewhere closes the panel.
-            WindowEvent::Focused(false)
-                if window.label() == PANEL && window.is_visible().unwrap_or(false) =>
-            {
-                let _ = window.hide();
-                if let Some(shell) = window.app_handle().try_state::<Shell>() {
-                    *shell.hidden_at.lock().unwrap() = Some(Instant::now());
-                }
             }
             _ => {}
         })
@@ -206,20 +198,26 @@ fn build_menu(
     menu.build()
 }
 
+/// Brings the window up and to the front, however it was left (hidden behind
+/// the tray, minimized, behind another window). Never hides it.
+fn show_panel(app: &AppHandle<Rtauri>) {
+    if let Some(panel) = app.get_webview_window(PANEL) {
+        let _ = panel.unminimize();
+        let _ = panel.show();
+        let _ = panel.set_focus();
+        // The page may have (re)loaded while hidden: always push on show.
+        push_readings(app, true);
+    }
+}
+
+/// Tray left-click: hide the window when it is the one in front, otherwise
+/// show it (a click should never make a window that is behind others vanish).
 fn toggle_panel(app: &AppHandle<Rtauri>) {
     if let Some(panel) = app.get_webview_window(PANEL) {
-        let just_hid = app
-            .try_state::<Shell>()
-            .and_then(|shell| *shell.hidden_at.lock().unwrap())
-            .is_some_and(|t| t.elapsed() < BLUR_GRACE);
-        if just_hid || (panel.is_visible().unwrap_or(false) && panel.is_focused().unwrap_or(true)) {
+        if panel.is_visible().unwrap_or(false) && panel.is_focused().unwrap_or(true) {
             let _ = panel.hide();
         } else {
-            let _ = panel.center();
-            let _ = panel.show();
-            let _ = panel.set_focus();
-            // The page may have (re)loaded while hidden: always push on show.
-            push_readings(app, true);
+            show_panel(app);
         }
     }
 }
@@ -227,13 +225,13 @@ fn toggle_panel(app: &AppHandle<Rtauri>) {
 /// A second launch of a release build (single-instance plugin): the new
 /// process hands its arguments to us and exits. `--quit` is the installer's
 /// and uninstaller's clean stop — the tray's own Quit, icon removed; anything
-/// else (Start menu, a second click on the exe) shows the panel.
+/// else (Start menu, a second click on the exe) brings the window up.
 #[cfg(not(debug_assertions))]
 fn second_launch(app: &AppHandle<Rtauri>, args: &[String]) {
     if args.iter().any(|arg| arg == "--quit") {
         app.exit(0);
     } else {
-        toggle_panel(app);
+        show_panel(app);
     }
 }
 
