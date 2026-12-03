@@ -17,8 +17,8 @@ macOS/Linux later.
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `keystore.rs` (`trait KeyStore`; env-first `resolve`; `MemoryStore` for tests; `CredentialStore` = the `keyring` crate behind the `keyring` feature, which only the app crate enables), `scheduler.rs` (one thread per provider, last good reading kept). |
 | CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. Env keys only. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands), `flyout.rs` (the flyout's rules — hover-open, leave-close through a cursor watchdog, click toggle, focus — its placement over the tray icon and the watchdog's gate; no Tauri types, unit-tested) and `app.rs` (tray, the flyout window, the watchdog thread, events to the page, updater wiring). |
-| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom`/`@tauri-apps/api` only. Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events; `src/data/flyout.ts` tells the shell what it needs to size, place and close the flyout. 13 px base, 4/8 px rhythm, hairlines not cards. `npm run build` → `ui/dist`. |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the pages' typed commands), `flyout.rs` (the flyout's rules — hover-open, leave-close through a cursor watchdog, click toggle, focus — its placement over the tray icon and the watchdog's gate; no Tauri types, unit-tested) and `app.rs` (tray, the flyout window, the watchdog thread, the settings window — built on first use, its place remembered — events to the pages, updater wiring). |
+| UI | `ui/` | Vite + React + TypeScript + Tailwind v4. The components are shadcn/ui's (copy-in sources on Radix primitives, styled with a Fluent 2 token set) and the icons Microsoft's Fluent set — see "UI stack". One bundle, two routes (`?view=settings` is the settings page). Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events; `src/data/flyout.ts` tells the shell what it needs to size and close the flyout. 13 px base, 12 px secondary, 4/8 px rhythm, 1 px hairlines, 8 px surfaces and 6 px controls. `npm run build` → `ui/dist`. |
 
 ## Keys
 
@@ -29,12 +29,14 @@ Two sources, one order — environment first, then the OS credential store
   (api.z.ai; `ZAI_API_BASE` overrides the host). The China site
   (`open.bigmodel.cn`) is out of scope — international only. Windows:
   `setx ZAI_API_KEY <key>` then a new terminal. **The CLI reads these only.**
-- The flyout's settings slide-over (gear in the header): paste a key, **Test**
+- The settings window (the flyout's gear, the tray's Settings, the empty
+  state's **Add API key**; `create: false` in `tauri.conf.json`, built by
+  `open_settings` the first time): under **Providers**, paste a key, **Test**
   (one request, nothing saved), **Save** → the OS credential store through the
   `keyring` crate (Windows Credential Manager; service `maxtokens`, account =
   provider id). `set_key` / `remove_key` rebuild the scheduler's jobs, so the
   new key is polled right away. A provider whose variable is set shows
-  an "environment" chip with the field gone, and `set_key` refuses it: the
+  an "environment" tag with the field gone, and `set_key` refuses it: the
   variable wins.
 
 The store is `usage-core`'s `keyring` feature — off by default (the CLI and
@@ -62,7 +64,8 @@ Tauri type, and `app.rs` performs them:
   click outside — `Focused(false)`, unless the cursor is on the icon, i.e.
   the click that took the focus is the icon's own toggle — or the icon is
   clicked again) or a text field has focus (`panel_editing`; on window blur
-  the page releases the field so nothing stale holds a later hover-open up).
+  the page releases the field so nothing stale holds a later hover-open up —
+  no view has a field today, the bridge in `data/flyout.ts` still reports it).
 - **The watchdog** decides "left": one thread (`app.rs` `start_watchdog`)
   parks in `flyout::Gate` while the flyout is hidden and, shown, polls every
   150 ms on the main thread — `GetCursorPos` against the panel's *outer*
@@ -99,23 +102,49 @@ Tauri type, and `app.rs` performs them:
   window library did not account for. Scrollbars are hidden in CSS
   (`scrollbar-width: none`): a scrollbar is a sizing bug, not a feature —
   0.3.0's was the un-counted 2 px border. Only a work area too small clips
-  the content; the views still scroll by wheel. Headless check:
-  `scrollHeight == clientHeight` of the active view at the reported height,
-  every view, light and dark.
+  the content; the view still scrolls by wheel. Headless check:
+  `scrollHeight == clientHeight` of the flyout at the reported height, light
+  and dark. The settings window is ordinary: it scrolls, with scrollbars.
 - **Mixed-DPI monitors**: `layout` moves first (Windows resizes the window
   on `WM_DPICHANGED`, tao keeping its logical size), then sizes in physical
   px for the icon monitor's scale, then re-measures the DPI-dependent frame
   and places exactly.
 - **First run** (no key anywhere) opens it once, 700 ms after the tray is up
-  (the empty state's **Add API key** is the path). The tray menu's Open, a
-  second launch and the Start menu open it with focus.
-- **Tray menu**: Open · Check for updates · Install update vX (when pending) ·
-  a status line only while checking/installing/after a failure · Releases
-  page · Quit. No usage items — the flyout and the tooltip carry them.
+  (the empty state's **Add API key** opens the settings window — which takes
+  the foreground, so the flyout closes). The tray menu's Open, a second
+  launch and the Start menu open it with focus.
+- **Tray menu**: Open · Settings · Check for updates · Install update vX (when
+  pending) · a status line only while checking/installing/after a failure ·
+  Releases page · Quit. No usage items — the flyout and the tooltip carry them.
 
-The window-state plugin went with the window: a flyout has nothing to
-remember. The popover-era blur-hide is gone too (focus loss closes a pinned
-flyout; hover-opened ones follow the pointer).
+The window-state plugin does not touch the flyout (denylisted): it has
+nothing to remember, the shell places it every time. The popover-era
+blur-hide is gone too (focus loss closes a pinned flyout; hover-opened ones
+follow the pointer).
+
+## Settings window
+
+A second window, `settings` in `tauri.conf.json`: decorated, resizable (min
+460×520, default 520×640 — the page is laid out to fit that in every state
+but a failed install, checked headless), centred the first time, title
+"MaxTokens settings", loading the same bundle through `index.html?view=settings`
+(`src/data/routes.ts`: `?view=settings` is the settings page, anything else is
+the flyout). It is **not created at startup** (`"create": false`):
+`open_settings` (the flyout's gear and empty state, the tray's Settings)
+builds it from that config entry the first time
+(`WebviewWindowBuilder::from_config`) and, while it exists, only shows and
+focuses it. Closing it destroys it — no tray interplay — so one exists at a
+time. It is built **hidden**, and the page's `settings_ready` (sent after its
+first paint) shows and focuses it: the webview's default white never flashes
+in dark mode. `tauri-plugin-window-state` restores its position, size and
+maximized state (flags `SIZE | POSITION | MAXIMIZED`; `VISIBLE` is left out,
+it would show a window that has not painted), from
+`%APPDATA%\com.butageek.maxtokens` (the uninstaller's `-PurgeData` removes
+it). The flyout closes on its own when the settings window takes the
+foreground (`Focused(false)`, as for any click outside). Scrollbars are
+hidden **only** in the flyout: the route is `html[data-view]`, and the CSS
+keys off it (the flyout paints nothing — its window is transparent — the
+settings page paints its background and scrolls normally).
 
 ## Environment
 
@@ -167,23 +196,75 @@ only exists under `not(debug_assertions)`.
 
 ## Rust → UI bridge
 
-Typed both ways (`ui/src/ipc.ts` ↔ `src-tauri/src/commands.rs`). The page
+Typed both ways (`ui/src/ipc.ts` ↔ `src-tauri/src/commands.rs`). Each page
 starts with `get_usage` (a `Snapshot`: the `Usage[]` plus the startup error)
 and `get_keys` / `get_update_state`; after that the shell emits
 `maxtokens:usage` (a `Snapshot`, whenever the readings move) and
 `maxtokens:update` (the updater state) as Tauri events. The other commands:
 `refresh`, `set_key`, `remove_key`, `test_key` (one request on a blocking
 thread; a rejected key is an answer, not a failed command),
-`open_releases_page`, `check_for_updates`, `install_update`, and the
-flyout's three — `panel_editing` (a text field focused),
-`set_panel_height` (content height, CSS px), `close_panel` (Esc) — which
-`data/flyout.ts` drives. Where the pointer is, the shell's watchdog reads
-for itself. Keys travel one way: the page only ever learns
-*whether* one is saved (`KeyInfo`).
+`open_releases_page`, `check_for_updates`, `install_update`,
+`open_settings` (bring the settings window up) and `settings_ready` (its
+page has painted), and the flyout's three — `panel_editing` (a text field
+focused), `set_panel_height` (content height, CSS px), `close_panel` (Esc) —
+which `data/flyout.ts` drives. Where the pointer is, the shell's watchdog
+reads for itself. Keys travel one way: a page only ever learns *whether*
+one is saved (`KeyInfo`).
 
 Outside the shell the page invents nothing: plain `vite dev` says it runs
 inside MaxTokens; `MAXTOKENS_DEMO=1 npm run dev` (in `ui/`) adds the mock
-(`src/data/demo.ts`, with `#empty`, `#env`, `#update`, `#settings` URL flags)or laying the panel out — a production build tree-shakes it away.
+(`src/data/demo.ts`: `/?view=settings` is the settings page; `#empty`,
+`#env`, `#update`, `#failed` in the hash are the variants)or laying the panel out — a production build tree-shakes it away.
+
+## UI stack
+
+shadcn/ui, styled Fluent 2. The reference is Windows 11 itself.
+
+- `ui/src/components/ui/` — shadcn's component sources, copied in and
+  adapted (each file says so: MIT), on Radix primitives (`radix-ui`, imported
+  per primitive: `radix-ui/tooltip`), with `class-variance-authority` for the
+  variants and `cn` (`clsx` + `tailwind-merge`, `src/lib/utils.ts`) for the
+  classes: Button (Fluent's `primary` / `outline` / `subtle` / `transparent` /
+  `link`; `sm` 24 px, `md` 32 px, `icon-sm`, `icon-md`; the focus stroke
+  inset), Input (2 px brand underline on focus), Label, Badge (a 20 px pill:
+  `tint`, `outline`, `subtle`, `success`, `caution`, `danger`), Separator,
+  Progress, Tooltip (400 ms rest, `shadow-16`).
+- `ui/src/components/fluent/` — what shadcn has no source for: `message-bar`
+  (Fluent's inline message bar: a tinted surface, 1 px border and icon in the
+  intent's colour), `presence-badge` (the status dot), `hint` (a tooltip
+  around anything when there is text), and `icons.ts` — **the only file that
+  imports `@fluentui/react-icons`**, through the package's headless entry
+  (`headless/svg/<glyph>`: the same components without its CSS-in-JS runtime;
+  the base rules come from `headless/styles.css`, imported in `main.tsx`).
+  Add an icon's export there, import it from there.
+- `ui/src/index.css` — the tokens: Fluent UI's web theme values, light in
+  `:root`, dark under `prefers-color-scheme: dark` (WebView2 follows the
+  Windows app theme; tao darkens the title bars the same way). Named both
+  ways — shadcn's, so its components pick them up (`--background`,
+  `--foreground`, `--primary`, `--muted-foreground`, `--border`, `--input`,
+  `--ring`, `--radius`), and Fluent's (`--surface-card`, `--surface-muted`,
+  `--text-secondary`, `--stroke`, `--stroke-strong`, `--brand-tint`,
+  `--link`, `--success`/`-fg`/`-bg`/`-border`, `--caution…`, `--danger…`,
+  `--track`, `--elevation-16`…) — and mapped into Tailwind in `@theme inline`
+  (`bg-surface-card`, `text-text-secondary`, `border-stroke`,
+  `text-caution-fg`, `shadow-16`, `rounded-md`). The type ramp is there too:
+  `text-xs` 12/16, `text-sm` 13/16 (the base), `text-base` 14/20, `text-lg`
+  16/22, `text-xl` 20/28. Radius: 8 px surfaces (`rounded-lg`), 6 px controls
+  (`rounded-md`), 4 px `rounded-sm`. Motion: `animate-fade-in` / `-out`
+  (Fluent's curves); no `tw-animate-css`.
+- Views: `components/flyout/` (the app bar, provider list, empty state,
+  update prompt) and `components/settings/` (the settings page). Colours come
+  from tokens only — no `dark:` pairs to keep in sync.
+
+**Adding a component:** `cd ui && npx shadcn@latest add <name>` (it reads
+`components.json`; no `init`) writes `src/components/ui/<name>.tsx`. Then
+make it ours: replace its `import { cn } from "cn"` (a package the CLI adds —
+`npm uninstall cn`) with `@/lib/utils`; any `lucide-react` icon with one from
+`@/components/fluent/icons`; its sizes, radii and focus with the ones
+`button.tsx` / `input.tsx` use; and, where it animates, `tw-animate-css`'s
+`animate-in` with `motion-safe:animate-fade-in` here. Take only what a view
+uses — the Radix tooltip (popper, dismissable layer) is ~48 kB of the
+bundle, the icons ~6 kB.
 
 ## Distribution & updates
 

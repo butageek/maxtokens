@@ -30,12 +30,12 @@ use usage_core::http::{self, UreqHttp};
 pub const REPO: &str = "butageek/maxtokens";
 /// The running version (`[workspace.package] version`).
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-/// Check for a newer release after startup (the tray and the settings view
+/// Check for a newer release after startup (the tray and the settings page
 /// can check again at any time).
 pub const CHECK_UPDATES: bool = true;
 /// Lets the app settle (and the first readings land) before the first check.
 pub const STARTUP_DELAY: Duration = Duration::from_secs(3);
-/// The releases page, opened by the tray's "Releases page" and the settings view.
+/// The releases page, opened from the tray's "Releases page" item and the settings page's link.
 pub const RELEASES_URL: &str = "https://github.com/butageek/maxtokens/releases/latest";
 
 const LATEST_URL: &str = "https://api.github.com/repos/butageek/maxtokens/releases/latest";
@@ -405,7 +405,7 @@ pub fn status_line(state: &State) -> Option<String> {
 
 // ------------------------------------------------------------- UI view ----
 
-/// What the settings view shows about updates — [`State`] flattened for
+/// What the settings page shows about updates — [`State`] flattened for
 /// TypeScript: a `state` discriminator plus the strings the tray uses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateView {
