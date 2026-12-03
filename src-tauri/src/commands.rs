@@ -183,15 +183,15 @@ pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String>
 }
 
 // ------------------------------------------------------------ the flyout ---
-// The page knows two things the shell cannot: whether the pointer is over
-// the panel's content (the window's hidden frame is "outside" to the page)
-// and whether a text field has focus; and how tall its content laid out.
+// The page knows one thing the shell cannot: whether a text field has
+// focus; and how tall its content laid out. Where the pointer is, the
+// watchdog reads for itself (`app.rs`).
 
-/// Pointer entered (`inside`) or left the panel; `editing`: a text field has
-/// focus. Drives the leave-close rule (`app.rs`, `flyout.rs`).
+/// A text field in the page has (`editing`) or lost focus: the shell keeps
+/// an unfocused flyout up for a field in use (`app.rs`, `flyout.rs`).
 #[tauri::command]
-pub fn panel_hover(app: AppHandle<Rtauri>, inside: bool, editing: bool) {
-    crate::app::panel_hover(&app, inside, editing);
+pub fn panel_editing(app: AppHandle<Rtauri>, editing: bool) {
+    crate::app::panel_editing(&app, editing);
 }
 
 /// The page's content is `height` logical px tall: the flyout is sized to

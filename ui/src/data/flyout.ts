@@ -1,7 +1,9 @@
 // The flyout's page side (src-tauri `flyout.rs` / `app.rs`): the shell cannot
 // see into the webview, so the page tells it what it needs to apply its
-// rules — whether the pointer is over the panel's content, whether a text
-// field has focus, how tall the content laid out — and hands Esc over.
+// rules — whether a text field has focus, how tall the content laid out —
+// and hands Esc over. Where the pointer is, the shell's watchdog reads for
+// itself: the window's hidden frame is outside the page, and a mouseleave
+// the page sends is one the shell can do without.
 // Inside the shell only (`mode === 'app'`); a browser tab has no flyout.
 
 import { useEffect, type RefObject } from 'react'
@@ -49,7 +51,7 @@ function contentHeight(bridge: FlyoutBridge): number | null {
   return Math.ceil(Math.max(main, settingsHeight(bridge.settings.current))) + edge
 }
 
-/** A text field has focus: the shell keeps an unclicked flyout up for it. */
+/** A text field has focus: the shell keeps an unfocused flyout up for it. */
 function editing(): boolean {
   const el = document.activeElement
   return el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !el.disabled)
@@ -58,35 +60,21 @@ function editing(): boolean {
 export function useFlyoutBridge(bridge: FlyoutBridge): void {
   const { mode, actions, view, setView } = bridge
 
-  // Pointer and editing state → `panel_hover`. On window blur the field
-  // is released too, so a stale "editing" never holds a later hover-open up.
+  // Editing state → `panel_editing`. On window blur the field is released
+  // too, so a stale "editing" never holds a later hover-open up.
   useEffect(() => {
     if (mode !== 'app') return
-    let inside = false
-    const report = () => void actions.panelHover(inside, editing()).catch(() => {})
-    const enter = () => {
-      inside = true
-      report()
-    }
-    const leave = () => {
-      inside = false
-      report()
-    }
+    const report = () => void actions.panelEditing(editing()).catch(() => {})
     // `focusout` fires before the next element is focused: read after.
     const focus = () => setTimeout(report, 0)
     const blur = () => {
       if (editing()) (document.activeElement as HTMLElement).blur()
       report()
     }
-    const root = document.documentElement
-    root.addEventListener('mouseenter', enter)
-    root.addEventListener('mouseleave', leave)
     document.addEventListener('focusin', focus)
     document.addEventListener('focusout', focus)
     window.addEventListener('blur', blur)
     return () => {
-      root.removeEventListener('mouseenter', enter)
-      root.removeEventListener('mouseleave', leave)
       document.removeEventListener('focusin', focus)
       document.removeEventListener('focusout', focus)
       window.removeEventListener('blur', blur)
@@ -108,7 +96,7 @@ export function useFlyoutBridge(bridge: FlyoutBridge): void {
     return () => observer.disconnect()
     // `view` changes which element counts; `bridge` is re-read at call time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, actions, view, bridge.content, bridge.settings])
+  }, [mode, actions, view, bridge.surface, bridge.content, bridge.settings])
 
   // Esc: back from the slide-over, else close the flyout.
   useEffect(() => {

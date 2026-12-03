@@ -1,30 +1,53 @@
 //! The tray flyout's behaviour, with no Tauri type in sight so it is
 //! unit-tested on every host that can build the crate.
 //!
-//! Two pure halves:
+//! Three pure halves:
 //!
 //! * [`Flyout`] — the state machine behind hover-open, leave-close, the
-//!   click toggle, Esc and focus loss. Every input returns a [`Step`]: the
-//!   [`Action`] to perform now and the timer to arm, if any. `app.rs` only
-//!   performs the actions and times the timers.
-//! * [`place`] — where the window goes for the tray icon's rect, the work
-//!   area of the monitor holding it, the panel's size and the hidden frame
-//!   Windows keeps around an undecorated window with a shadow.
+//!   click toggle, Esc and focus loss. Fed by the tray's events, by the
+//!   page's "a text field has focus", and above all by the watchdog's poll
+//!   ([`Flyout::poll`]): where the cursor really is. Every input returns a
+//!   [`Step`]: the [`Action`] to perform now and the timer to arm, if any.
+//!   `app.rs` only performs the actions and times the timers.
+//! * [`place`], [`fit_height`] and [`physical`] — where the window goes for
+//!   the tray icon's rect, the work area of the monitor holding it, the
+//!   panel's size and the hidden frame Windows keeps around an undecorated
+//!   window with a shadow; and how many physical pixels a CSS px size is
+//!   worth when the page must not come out short.
+//! * [`Gate`] — the watchdog's switch: its thread parks while the flyout is
+//!   hidden and polls every [`POLL`] while it is shown.
 //!
-//! The rules (AGENTS.md "Window rules"): hovering the icon opens the flyout
-//! after [`HOVER_OPEN`] *without taking focus*; a flyout nobody clicked
-//! closes once the pointer has left both the icon and the panel for
-//! [`LEAVE_CLOSE`], unless a text field has focus; a click on the icon
-//! toggles, and the click-opened flyout takes focus and keeps it until Esc,
-//! a click outside (focus lost) or the icon is clicked again.
+//! The rules (AGENTS.md "Flyout rules"): hovering the icon opens the flyout
+//! after [`HOVER_OPEN`] *without taking focus*; a flyout that has not the
+//! foreground and no field in use closes once the cursor has left both the
+//! icon and the panel (its outer rect, frame included) for [`LEAVE_CLOSE`];
+//! a click on the icon toggles, and the click-opened flyout takes the
+//! foreground and keeps it until Esc, a click outside or the icon is
+//! clicked again.
+//!
+//! Why a watchdog: on Windows the window's own signals have gaps. A
+//! no-activate flyout never has focus, so no blur ever says "the user
+//! clicked elsewhere". The tray only notices a leave after a *second* move
+//! on the icon (tray-icon arms its leave timer on `Move`, not on `Enter`),
+//! so a pointer that leaves after one move is never announced — and that
+//! is how a flyout stays up for good. And the page cannot see the hidden
+//! frame around its client area. The cursor, polled against the two rects,
+//! has none of those gaps; the signals are kept only where they are
+//! earlier than the poll (a click, Esc, a focus loss closes at once).
 
-use std::time::Duration;
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// Hovering the tray icon this long opens the flyout (no focus).
 pub const HOVER_OPEN: Duration = Duration::from_millis(250);
-/// The pointer left both the icon and the panel: close after this grace
-/// (long enough to cross from the icon to the panel).
+/// The cursor has been outside both the icon and the panel this long: an
+/// unfocused flyout closes (long enough to cross from the icon to the
+/// panel, short enough to feel immediate).
 pub const LEAVE_CLOSE: Duration = Duration::from_millis(400);
+/// How often the watchdog polls the cursor while the flyout is shown. The
+/// close comes between [`LEAVE_CLOSE`] and `LEAVE_CLOSE + POLL` after the
+/// cursor is gone.
+pub const POLL: Duration = Duration::from_millis(150);
 /// Panel width, logical (CSS) px — the page lays out for exactly this.
 pub const WIDTH: f64 = 340.0;
 /// Height bounds, logical px: never less than a header and one line, never
@@ -35,8 +58,8 @@ pub const MARGIN: i32 = 8;
 /// Space between the panel's bottom edge and the taskbar icon, logical px.
 pub const GAP: i32 = 4;
 
-/// A screen rectangle in physical pixels — what `TrayIcon::rect()` and
-/// `Monitor::work_area()` give.
+/// A screen rectangle in physical pixels — what `TrayIcon::rect()`,
+/// `Monitor::work_area()` and the window's outer rect give.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub x: i32,
@@ -125,20 +148,10 @@ pub fn physical(size: (f64, f64), scale: f64) -> (i32, i32) {
     )
 }
 
-/// Which timer is running.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Timer {
-    /// The pointer rests on the icon: open when it fires.
-    Hover,
-    /// The pointer left both icon and panel: close when it fires.
-    Grace,
-}
-
 /// A timer the caller must fire through [`Flyout::fired`] after `after`,
 /// with `ticket` — a timer fired for an older ticket is ignored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Armed {
-    pub timer: Timer,
     pub after: Duration,
     pub ticket: u64,
 }
@@ -187,9 +200,10 @@ impl Step {
     }
 }
 
-/// The flyout's state: whether it is up, whether the user clicked it into
-/// focus (then only Esc, a click outside or the icon closes it), where the
-/// pointer is, whether a text field has focus, and the timer in flight.
+/// The flyout's state: whether it is up, whether the user gave it the
+/// foreground (then only Esc, a click outside or the icon closes it), where
+/// the cursor is, whether a text field has focus, since when the cursor has
+/// been away, and the hover-open timer in flight.
 #[derive(Debug, Default)]
 pub struct Flyout {
     visible: bool,
@@ -197,7 +211,11 @@ pub struct Flyout {
     on_icon: bool,
     on_panel: bool,
     editing: bool,
-    timer: Option<(Timer, u64)>,
+    /// When the watchdog first found the cursor outside both the icon and
+    /// the panel of an unfocused flyout; `None` while something holds it up.
+    left_at: Option<Instant>,
+    /// The hover-open in flight (its ticket).
+    hover: Option<u64>,
     tickets: u64,
 }
 
@@ -213,54 +231,95 @@ impl Flyout {
         if self.visible {
             return Step::nothing();
         }
-        Step::nothing().with(self.arm(Timer::Hover, HOVER_OPEN))
+        self.tickets += 1;
+        self.hover = Some(self.tickets);
+        Step::nothing().with(Armed {
+            after: HOVER_OPEN,
+            ticket: self.tickets,
+        })
     }
 
-    /// Pointer left the tray icon: an armed hover-open is off; an
-    /// unclicked flyout starts its leave-close grace.
+    /// Pointer left the tray icon (when the tray says so — it often does
+    /// not; the poll is the authority): an armed hover-open is off.
     pub fn tray_leave(&mut self) -> Step {
         self.on_icon = false;
-        self.cancel(Timer::Hover);
-        self.leave_check(Step::nothing())
+        self.hover = None;
+        Step::nothing()
     }
 
     /// Left-click on the icon: toggles. Shown, it hides — however it was
-    /// opened; hidden, it opens with focus.
+    /// opened; hidden, it opens with the foreground.
     pub fn tray_click(&mut self) -> Step {
-        self.cancel_all();
+        self.hover = None;
         if self.visible {
             self.hidden();
             Step::hide()
         } else {
             self.visible = true;
+            self.focused = true;
             Step::show(true)
         }
     }
 
-    /// The page reports where the pointer is and whether a text field has
-    /// focus (`editing`); `on_icon` is where the shell sees the cursor right
-    /// now (a `tray_leave` the tray never sent — it only notices a leave
-    /// after a second move on the icon — must not keep the flyout up for
-    /// good). The pointer on the panel, or a field being edited, keeps an
-    /// unclicked flyout up; all gone, it starts its grace.
-    pub fn panel_hover(&mut self, inside: bool, editing: bool, on_icon: bool) -> Step {
-        self.on_panel = inside;
+    /// The page says a text field has (`editing`) or lost focus: the shell
+    /// keeps an unfocused flyout up for a field in use.
+    pub fn editing(&mut self, editing: bool) -> Step {
         self.editing = editing;
-        self.on_icon = on_icon;
-        self.leave_check(Step::nothing())
-    }
-
-    /// The window gained focus (the user clicked inside it): from now on it
-    /// stays until dismissed.
-    pub fn focus_gained(&mut self) -> Step {
-        self.focused = true;
-        self.cancel(Timer::Grace);
         Step::nothing()
     }
 
-    /// The window lost focus — a click outside, Alt-Tab. `over_icon`: the
-    /// cursor is on the tray icon at that moment, i.e. the click that took
-    /// the focus is the icon's own and its toggle follows; let that decide.
+    /// The watchdog's poll: `cursor` (physical pixels) against the panel's
+    /// *outer* rect — the client area plus the hidden frame, which is the
+    /// window to the hand even though the page cannot see it — and against
+    /// the tray icon's; whether the window has the foreground; the time.
+    /// The flyout's clock: an unfocused flyout the cursor has left for
+    /// [`LEAVE_CLOSE`] closes; one held up (the foreground, the cursor on
+    /// it or on the icon, a field in use) forgets the time. The poll also
+    /// corrects what the signals said: a focus loss nobody announced, a
+    /// leave the tray never sent.
+    pub fn poll(
+        &mut self,
+        cursor: (f64, f64),
+        panel: Rect,
+        icon: Option<Rect>,
+        focused: bool,
+        now: Instant,
+    ) -> Step {
+        if !self.visible {
+            return Step::nothing();
+        }
+        self.on_panel = panel.contains(cursor.0, cursor.1);
+        self.on_icon = icon.is_some_and(|rect| rect.contains(cursor.0, cursor.1));
+        self.focused = focused;
+        if self.kept_up() {
+            self.left_at = None;
+            return Step::nothing();
+        }
+        match self.left_at {
+            None => {
+                self.left_at = Some(now);
+                Step::nothing()
+            }
+            Some(left) if now.saturating_duration_since(left) >= LEAVE_CLOSE => {
+                self.hidden();
+                Step::hide()
+            }
+            Some(_) => Step::nothing(),
+        }
+    }
+
+    /// The window gained the foreground (the user clicked inside): from now
+    /// on it stays until dismissed.
+    pub fn focus_gained(&mut self) -> Step {
+        self.focused = true;
+        self.left_at = None;
+        Step::nothing()
+    }
+
+    /// The window lost the foreground — a click outside, Alt-Tab. `over_icon`:
+    /// the cursor is on the tray icon at that moment, i.e. the click that
+    /// took the foreground is the icon's own and its toggle follows; let
+    /// that decide.
     pub fn focus_lost(&mut self, over_icon: bool) -> Step {
         self.focused = false;
         if !self.visible || over_icon {
@@ -280,93 +339,87 @@ impl Flyout {
     }
 
     /// Opened on purpose (tray menu "Open", a second launch, first run):
-    /// shown and focused.
+    /// shown, with the foreground.
     pub fn open(&mut self) -> Step {
-        self.cancel_all();
+        self.hover = None;
         self.visible = true;
         self.focused = true;
+        self.left_at = None;
         Step::show(true)
     }
 
-    /// A timer fired. Acts only if it is the one armed, with its ticket;
-    /// `on_icon` is where the shell sees the cursor now — the hover-open is
-    /// off if the pointer is gone, the grace is cancelled if it came back.
-    pub fn fired(&mut self, timer: Timer, ticket: u64, on_icon: bool) -> Step {
-        if self.timer != Some((timer, ticket)) {
+    /// The hover-open timer fired. Acts only if it is the one armed, with
+    /// its ticket; `on_icon` is where the shell sees the cursor now — the
+    /// open is off if the pointer is gone.
+    pub fn fired(&mut self, ticket: u64, on_icon: bool) -> Step {
+        if self.hover != Some(ticket) {
             return Step::nothing();
         }
-        self.timer = None;
+        self.hover = None;
         self.on_icon = on_icon;
-        match timer {
-            Timer::Hover if !self.visible && on_icon => {
-                self.visible = true;
-                Step::show(false)
-            }
-            Timer::Grace if self.visible && !self.kept_up() => {
-                self.hidden();
-                Step::hide()
-            }
-            _ => Step::nothing(),
+        if !self.visible && on_icon {
+            self.visible = true;
+            return Step::show(false);
         }
+        Step::nothing()
     }
 
     /// The window was hidden behind our back (nothing does that today, but
-    /// the state must not drift).
+    /// the state must not drift). The hover-open in flight, if any, stays:
+    /// the pointer may well be on the icon.
     pub fn hidden(&mut self) {
-        self.cancel_all();
         self.visible = false;
         self.focused = false;
         self.on_panel = false;
         self.editing = false;
+        self.left_at = None;
     }
 
+    /// What keeps an unfocused flyout up despite the cursor being gone.
     fn kept_up(&self) -> bool {
         self.focused || self.on_icon || self.on_panel || self.editing
     }
+}
 
-    /// An unclicked flyout the pointer has left entirely gets its grace
-    /// timer; one that is held up (or not shown) does not.
-    fn leave_check(&mut self, step: Step) -> Step {
-        if !self.visible || self.kept_up() {
-            self.cancel(Timer::Grace);
-            return step;
-        }
-        step.with(self.arm(Timer::Grace, LEAVE_CLOSE))
+/// The watchdog's switch: its thread parks in [`Gate::wait_shown`] while
+/// the flyout is hidden — nothing is polled — and is woken the moment it is
+/// shown ([`Gate::set`]). One gate, one thread, for the life of the app.
+#[derive(Debug, Default)]
+pub struct Gate {
+    shown: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Gate {
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    fn arm(&mut self, timer: Timer, after: Duration) -> Armed {
-        self.tickets += 1;
-        let ticket = self.tickets;
-        self.timer = Some((timer, ticket));
-        Armed {
-            timer,
-            after,
-            ticket,
-        }
-    }
-
-    fn cancel(&mut self, timer: Timer) {
-        if self.timer.is_some_and(|(t, _)| t == timer) {
-            self.timer = None;
+    /// The flyout is shown (`true`) or hidden.
+    pub fn set(&self, shown: bool) {
+        let mut guard = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = shown;
+        if shown {
+            self.wake.notify_all();
         }
     }
 
-    fn cancel_all(&mut self) {
-        self.timer = None;
+    /// Blocks until the flyout is shown.
+    pub fn wait_shown(&self) {
+        let mut guard = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+        while !*guard {
+            guard = self.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{mpsc, Arc};
 
-    const HOVER: Timer = Timer::Hover;
-    const GRACE: Timer = Timer::Grace;
-
-    /// The ticket of the timer a step armed, with its kind.
-    fn armed(step: Step) -> (Timer, u64) {
-        let t = step.timer.expect("a timer was armed");
-        (t.timer, t.ticket)
+    fn armed(step: Step) -> u64 {
+        step.timer.expect("a timer was armed").ticket
     }
 
     fn shows(step: Step, focus: bool) -> bool {
@@ -377,81 +430,174 @@ mod tests {
         step.action == Action::Hide
     }
 
+    /// A panel and its icon as the watchdog sees them: the icon in a bottom
+    /// taskbar, the panel's outer rect 4 px above it (frame included).
+    const PANEL: Rect = Rect {
+        x: 1534,
+        y: 639,
+        w: 356,
+        h: 409,
+    };
+    const ICON: Rect = Rect {
+        x: 1700,
+        y: 1056,
+        w: 24,
+        h: 24,
+    };
+    const ON_PANEL: (f64, f64) = (1700.0, 800.0);
+    const ON_ICON: (f64, f64) = (1712.0, 1068.0);
+    const ELSEWHERE: (f64, f64) = (100.0, 100.0);
+
+    /// A poll of a flyout without the foreground (a hover-opened one).
+    fn poll(f: &mut Flyout, cursor: (f64, f64), now: Instant) -> Step {
+        f.poll(cursor, PANEL, Some(ICON), false, now)
+    }
+
+    /// A poll that finds the window with the foreground.
+    fn poll_focused(f: &mut Flyout, cursor: (f64, f64), now: Instant) -> Step {
+        f.poll(cursor, PANEL, Some(ICON), true, now)
+    }
+
+    fn hover_open(f: &mut Flyout) {
+        let ticket = armed(f.tray_enter());
+        assert!(shows(f.fired(ticket, true), false));
+    }
+
     #[test]
     fn hover_opens_after_a_pause_without_focus() {
         let mut f = Flyout::default();
-        let (timer, ticket) = armed(f.tray_enter());
-        assert_eq!(timer, HOVER);
-        assert!(
-            shows(f.fired(HOVER, ticket, true), false),
-            "no focus on hover"
-        );
+        let ticket = armed(f.tray_enter());
+        assert!(shows(f.fired(ticket, true), false), "no focus on hover");
         assert!(f.is_visible());
-        assert_eq!(f.fired(HOVER, ticket, true), Step::nothing(), "once");
+        assert_eq!(f.fired(ticket, true), Step::nothing(), "once");
     }
 
     #[test]
     fn leaving_the_icon_before_the_pause_cancels_the_open() {
         let mut f = Flyout::default();
-        let (_, ticket) = armed(f.tray_enter());
+        let ticket = armed(f.tray_enter());
         assert_eq!(f.tray_leave(), Step::nothing(), "hidden: nothing to close");
-        assert_eq!(
-            f.fired(HOVER, ticket, true),
-            Step::nothing(),
-            "the ticket is gone"
-        );
+        assert_eq!(f.fired(ticket, true), Step::nothing(), "the ticket is gone");
+        assert!(!f.is_visible());
+        // The tray never sent the leave: the shell sees the cursor elsewhere
+        // when the timer fires, and nothing opens either.
+        let ticket = armed(f.tray_enter());
+        assert_eq!(f.fired(ticket, false), Step::nothing());
         assert!(!f.is_visible());
     }
 
     #[test]
-    fn a_hover_opened_flyout_closes_after_the_grace_once_the_pointer_left_both() {
+    fn a_hover_opened_flyout_closes_once_the_cursor_left_both_for_the_grace() {
         let mut f = Flyout::default();
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
-        // Pointer on its way from the icon to the panel: the grace starts…
-        let (timer, grace) = armed(f.tray_leave());
-        assert_eq!(timer, GRACE);
-        // …and is cancelled when it reaches the panel.
-        assert_eq!(f.panel_hover(true, false, false), Step::nothing());
-        assert_eq!(f.fired(GRACE, grace, false), Step::nothing(), "cancelled");
-        assert!(f.is_visible());
-        // Leaving the panel: grace again, then it closes.
-        let (timer, grace) = armed(f.panel_hover(false, false, false));
-        assert_eq!(timer, GRACE);
-        assert!(hides(f.fired(GRACE, grace, false)));
+        hover_open(&mut f);
+        let t0 = Instant::now();
+        // On its way from the icon to the panel: nothing to close.
+        assert_eq!(poll(&mut f, ON_PANEL, t0), Step::nothing());
+        // Gone from both: the clock starts…
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + Duration::from_millis(100)),
+            Step::nothing()
+        );
+        // …and runs for the grace, polled meanwhile.
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + Duration::from_millis(300)),
+            Step::nothing()
+        );
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE),
+            Step::nothing(),
+            "not yet: 300 → 400"
+        );
+        assert!(hides(poll(
+            &mut f,
+            ELSEWHERE,
+            t0 + LEAVE_CLOSE + Duration::from_millis(150)
+        )));
         assert!(!f.is_visible());
+        // Hidden, a poll is nothing.
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + Duration::from_secs(5)),
+            Step::nothing()
+        );
     }
 
     #[test]
-    fn a_field_being_edited_keeps_an_unclicked_flyout_up() {
+    fn the_frame_ring_and_the_icon_count_as_still_on_it() {
+        // The panel's outer rect includes the hidden frame: the page would
+        // say "left" while the cursor is on the frame, 8 px outside the
+        // client area — the watchdog keeps the flyout up for it.
         let mut f = Flyout::default();
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
-        f.tray_leave();
+        hover_open(&mut f);
+        let t0 = Instant::now();
         assert_eq!(
-            f.panel_hover(false, true, false),
+            poll(&mut f, (1540.0, 1047.0), t0),
             Step::nothing(),
-            "editing: no timer"
+            "the bottom ring"
+        );
+        assert_eq!(
+            poll(&mut f, (1540.0, 1047.0), t0 + Duration::from_secs(2)),
+            Step::nothing()
         );
         assert!(f.is_visible());
-        // Focus leaves the field while the pointer is still out: grace.
-        let (timer, _) = armed(f.panel_hover(false, false, false));
-        assert_eq!(timer, GRACE);
+        // The icon does too, however long.
+        assert_eq!(
+            poll(&mut f, ON_ICON, t0 + Duration::from_secs(4)),
+            Step::nothing()
+        );
+        assert!(f.is_visible());
+        // Outside both (a point just past the ring): the clock starts over.
+        assert_eq!(
+            poll(&mut f, (1540.0, 1048.5), t0 + Duration::from_secs(5)),
+            Step::nothing()
+        );
+        assert!(hides(poll(
+            &mut f,
+            (1540.0, 1048.5),
+            t0 + Duration::from_secs(5) + LEAVE_CLOSE
+        )));
     }
 
     #[test]
-    fn a_clicked_flyout_stays_until_esc_focus_loss_or_the_icon() {
+    fn coming_back_resets_the_grace() {
         let mut f = Flyout::default();
-        // Hover-opened, then the user clicks inside: it gains focus.
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
+        hover_open(&mut f);
+        let t0 = Instant::now();
+        assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
+        // Back on the panel before the grace is over: the clock is forgotten…
+        assert_eq!(
+            poll(&mut f, ON_PANEL, t0 + Duration::from_millis(300)),
+            Step::nothing()
+        );
+        assert_eq!(
+            poll(&mut f, ON_PANEL, t0 + Duration::from_millis(600)),
+            Step::nothing()
+        );
+        // …and starts afresh when the cursor is gone again.
+        let gone = t0 + Duration::from_millis(600);
+        assert_eq!(poll(&mut f, ELSEWHERE, gone), Step::nothing());
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, gone + Duration::from_millis(399)),
+            Step::nothing()
+        );
+        assert!(hides(poll(
+            &mut f,
+            ELSEWHERE,
+            gone + Duration::from_millis(400)
+        )));
+    }
+
+    #[test]
+    fn a_flyout_with_the_foreground_ignores_the_cursor_and_closes_on_focus_loss() {
+        let mut f = Flyout::default();
+        hover_open(&mut f);
+        // The user clicks inside: the window gains the foreground…
         assert_eq!(f.focus_gained(), Step::nothing());
-        // The pointer leaving both no longer closes it.
-        assert_eq!(f.tray_leave(), Step::nothing(), "no grace timer");
+        // …and the pointer leaving both no longer closes it, however long.
+        let t0 = Instant::now();
+        assert_eq!(poll_focused(&mut f, ELSEWHERE, t0), Step::nothing());
         assert_eq!(
-            f.panel_hover(false, false, false),
-            Step::nothing(),
-            "none either"
+            poll_focused(&mut f, ELSEWHERE, t0 + Duration::from_secs(60)),
+            Step::nothing()
         );
         assert!(f.is_visible());
         // Esc closes it.
@@ -459,110 +605,216 @@ mod tests {
         assert!(!f.is_visible());
         assert_eq!(f.dismiss(), Step::nothing(), "already hidden");
 
-        // Click-opened: the same, and a click outside (focus lost) closes it.
+        // Click-opened: the same, and a click outside (the foreground lost) closes it at once.
         assert!(shows(f.tray_click(), true));
         assert!(hides(f.focus_lost(false)));
         assert!(!f.is_visible());
     }
 
     #[test]
+    fn a_focus_loss_nobody_announced_is_seen_by_the_poll() {
+        // Opened on purpose with the foreground, then the user clicks
+        // another application and no Focused(false) arrives: the watchdog
+        // reads the foreground instead of trusting the flag, and the flyout
+        // goes the way a hover-opened one does.
+        let mut f = Flyout::default();
+        f.open();
+        let t0 = Instant::now();
+        assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
+        assert!(hides(poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE)));
+        assert!(!f.is_visible());
+        // With the cursor kept on the panel it stays a hover flyout: up.
+        f.open();
+        assert_eq!(
+            poll(&mut f, ON_PANEL, t0 + Duration::from_secs(1)),
+            Step::nothing()
+        );
+        assert!(f.is_visible());
+    }
+
+    #[test]
+    fn a_field_being_edited_keeps_an_unfocused_flyout_up() {
+        let mut f = Flyout::default();
+        hover_open(&mut f);
+        assert_eq!(f.editing(true), Step::nothing());
+        let t0 = Instant::now();
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0),
+            Step::nothing(),
+            "editing: no clock"
+        );
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + Duration::from_secs(10)),
+            Step::nothing()
+        );
+        assert!(f.is_visible());
+        // Focus leaves the field while the pointer is still out: the clock starts.
+        assert_eq!(f.editing(false), Step::nothing());
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0 + Duration::from_secs(11)),
+            Step::nothing()
+        );
+        assert!(hides(poll(
+            &mut f,
+            ELSEWHERE,
+            t0 + Duration::from_secs(11) + LEAVE_CLOSE
+        )));
+    }
+
+    #[test]
     fn a_click_toggles_however_it_was_opened() {
         let mut f = Flyout::default();
-        // Hidden → shown with focus; the hover timer a click pre-empts is off.
-        let (_, ticket) = armed(f.tray_enter());
+        // Hidden → shown with the foreground; the hover timer a click pre-empts is off.
+        let ticket = armed(f.tray_enter());
         assert!(shows(f.tray_click(), true));
-        assert_eq!(f.fired(HOVER, ticket, true), Step::nothing());
+        assert_eq!(f.fired(ticket, true), Step::nothing());
         assert!(hides(f.tray_click()), "shown → hidden");
         assert!(shows(f.tray_click(), true), "and back");
         // Hover-opened → a click hides it too.
         f.hidden();
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
+        hover_open(&mut f);
         assert!(hides(f.tray_click()));
+        assert!(!f.is_visible());
     }
 
     #[test]
     fn focus_lost_to_the_icon_itself_waits_for_the_click() {
         let mut f = Flyout::default();
         f.open();
-        // Clicking the icon may deactivate the window first; that must not
+        // Clicking the icon may take the foreground away first; that must not
         // hide the flyout, the click that follows toggles it.
         assert_eq!(f.focus_lost(true), Step::nothing());
         assert!(f.is_visible());
         assert!(hides(f.tray_click()), "the toggle sees it shown");
-        // Anywhere else, losing focus hides it.
+        // Anywhere else, losing the foreground hides it.
         f.open();
         assert!(hides(f.focus_lost(false)));
         assert_eq!(f.focus_lost(false), Step::nothing(), "already hidden");
     }
 
     #[test]
-    fn an_open_on_purpose_is_focused_and_drops_pending_timers() {
+    fn an_open_on_purpose_has_the_foreground_and_drops_pending_timers() {
         let mut f = Flyout::default();
-        let (_, ticket) = armed(f.tray_enter());
+        let ticket = armed(f.tray_enter());
         assert!(shows(f.open(), true));
-        assert_eq!(f.fired(HOVER, ticket, true), Step::nothing());
-        assert_eq!(f.tray_leave(), Step::nothing(), "focused: stays");
+        assert_eq!(f.fired(ticket, true), Step::nothing());
+        assert_eq!(f.tray_leave(), Step::nothing());
+        let t0 = Instant::now();
+        assert_eq!(
+            poll_focused(&mut f, ELSEWHERE, t0),
+            Step::nothing(),
+            "the foreground keeps it up"
+        );
+        assert_eq!(
+            poll_focused(&mut f, ELSEWHERE, t0 + Duration::from_secs(10)),
+            Step::nothing()
+        );
+        assert!(f.is_visible());
     }
 
     #[test]
-    fn stale_tickets_and_the_wrong_timer_are_ignored() {
+    fn stale_tickets_are_ignored() {
         let mut f = Flyout::default();
-        let (_, first) = armed(f.tray_enter());
+        let first = armed(f.tray_enter());
         f.tray_leave();
-        let (_, second) = armed(f.tray_enter());
+        let second = armed(f.tray_enter());
         assert_ne!(first, second);
-        assert_eq!(
-            f.fired(HOVER, first, true),
-            Step::nothing(),
-            "the old ticket"
-        );
-        assert_eq!(
-            f.fired(GRACE, second, true),
-            Step::nothing(),
-            "the wrong timer"
-        );
-        assert!(shows(f.fired(HOVER, second, true), false));
+        assert_eq!(f.fired(first, true), Step::nothing(), "the old ticket");
+        assert!(shows(f.fired(second, true), false));
         // Re-entering the icon of a shown flyout arms nothing.
         assert_eq!(f.tray_enter(), Step::nothing());
     }
 
     #[test]
     fn a_leave_the_tray_never_sent_does_not_keep_the_flyout_up() {
-        // The pointer lands on the icon with one message and is gone before
-        // the pause: the shell sees the cursor elsewhere when the timer
-        // fires, and nothing opens.
-        let mut f = Flyout::default();
-        let (_, ticket) = armed(f.tray_enter());
-        assert_eq!(f.fired(HOVER, ticket, false), Step::nothing());
-        assert!(!f.is_visible());
         // Shown by hover, then the pointer leaves the icon without a
-        // `tray_leave`: the page's next report carries the cursor's real
-        // position, and the grace starts.
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
-        let (timer, _) = armed(f.panel_hover(false, false, false));
-        assert_eq!(timer, GRACE);
-        // The pointer back on the icon (no `tray_enter` either) cancels it.
-        assert_eq!(f.panel_hover(false, false, true), Step::nothing());
+        // `tray_leave` (the tray only sends one after a second move): the
+        // poll sees the cursor elsewhere and the clock starts.
+        let mut f = Flyout::default();
+        hover_open(&mut f);
+        let t0 = Instant::now();
+        assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
+        assert!(!f.on_icon, "the poll corrected the flag");
+        // The pointer back on the icon (no `tray_enter` either) holds it
+        // and forgets the clock…
+        assert_eq!(
+            poll(&mut f, ON_ICON, t0 + Duration::from_millis(150)),
+            Step::nothing()
+        );
         assert!(f.is_visible());
-        // Gone again when the grace fires: closes.
-        let (_, ticket) = armed(f.panel_hover(false, false, false));
-        assert!(hides(f.fired(GRACE, ticket, false)));
+        // …which starts afresh when the cursor is gone again.
+        let gone = t0 + Duration::from_millis(300);
+        assert_eq!(poll(&mut f, ELSEWHERE, gone), Step::nothing());
+        assert!(hides(poll(&mut f, ELSEWHERE, gone + LEAVE_CLOSE)));
     }
 
     #[test]
-    fn hiding_resets_what_the_page_reported() {
+    fn without_an_icon_rect_only_the_panel_counts() {
         let mut f = Flyout::default();
         f.open();
-        f.panel_hover(true, true, false);
+        f.focus_lost(false);
+        hover_open(&mut f);
+        let t0 = Instant::now();
+        // Hidden in the overflow area: the cursor on the (unknown) icon is
+        // "elsewhere" too.
+        assert_eq!(f.poll(ON_ICON, PANEL, None, false, t0), Step::nothing());
+        assert!(hides(f.poll(ON_ICON, PANEL, None, false, t0 + LEAVE_CLOSE)));
+    }
+
+    #[test]
+    fn hiding_resets_what_was_reported() {
+        let mut f = Flyout::default();
+        f.open();
+        f.editing(true);
         assert!(hides(f.dismiss()));
         // A stale "editing" from before the hide must not keep a later
         // hover-open flyout up for good.
-        let (_, ticket) = armed(f.tray_enter());
-        f.fired(HOVER, ticket, true);
-        let (timer, _) = armed(f.tray_leave());
-        assert_eq!(timer, GRACE);
+        hover_open(&mut f);
+        let t0 = Instant::now();
+        assert_eq!(
+            poll(&mut f, ELSEWHERE, t0),
+            Step::nothing(),
+            "no field: the clock starts"
+        );
+        assert!(hides(poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE)));
+    }
+
+    #[test]
+    fn the_gate_parks_until_shown_and_wakes_on_show() {
+        let gate = Arc::new(Gate::new());
+        let (tx, rx) = mpsc::channel();
+        let poller = {
+            let gate = Arc::clone(&gate);
+            std::thread::spawn(move || {
+                gate.wait_shown();
+                tx.send(()).unwrap();
+            })
+        };
+        // Hidden: the poller stays parked (it would report within a frame).
+        assert!(
+            rx.recv_timeout(Duration::from_millis(200)).is_err(),
+            "parked while hidden"
+        );
+        gate.set(true);
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("woken by the show");
+        poller.join().unwrap();
+        // Shown: no waiting.
+        gate.wait_shown();
+        // Hidden and shown again: the next poller parks, then wakes.
+        gate.set(false);
+        let (tx, rx) = mpsc::channel();
+        let poller = {
+            let gate = Arc::clone(&gate);
+            std::thread::spawn(move || {
+                gate.wait_shown();
+                tx.send(()).unwrap();
+            })
+        };
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+        gate.set(true);
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        poller.join().unwrap();
     }
 
     fn work_area() -> Rect {

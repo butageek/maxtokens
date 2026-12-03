@@ -2260,6 +2260,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "usage-core",
+ "windows",
 ]
 
 [[package]]

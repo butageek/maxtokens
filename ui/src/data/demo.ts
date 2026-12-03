@@ -122,7 +122,7 @@ export function demoBackend(): Backend {
     },
     onUpdate: async () => () => {},
     // A browser tab is no flyout: the shell-side hooks are no-ops here.
-    panelHover: async () => {},
+    panelEditing: async () => {},
     setPanelHeight: async () => {},
     closePanel: async () => {},
   }

@@ -1,6 +1,7 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
 //! minimal menu, the flyout that hangs over the icon ([`flyout`] holds the
-//! rules and the maths, this file performs them), a thread that pushes new
+//! rules and the maths, this file performs them), the close watchdog that
+//! polls the cursor while the flyout is shown, a thread that pushes new
 //! readings into the page, the commands the page calls ([`commands`]), and
 //! the in-app updater's wiring (checks and installs run off the UI thread;
 //! the menu follows [`update::State`]).
@@ -8,23 +9,24 @@
 //! Rust → UI bridge: whenever the readings move we emit `maxtokens:usage`
 //! with a [`Snapshot`]; the page asks for the same on load (`get_usage`) and
 //! follows the updater through `maxtokens:update`. `ui/src/ipc.ts` is the
-//! typed other end. The page tells the shell three things about itself:
-//! where the pointer is and whether a text field has focus (`panel_hover`),
-//! how tall its content is (`set_panel_height`) and that Esc was pressed
-//! (`close_panel`).
+//! typed other end. The page tells the shell two things about itself:
+//! whether a text field has focus (`panel_editing`) and how tall its
+//! content laid out (`set_panel_height`); and it hands Esc over
+//! (`close_panel`). Where the pointer is, is the shell's own business — the
+//! watchdog reads the cursor, not the page.
 //!
 //! Later: autostart (`tauri-plugin-autostart`), notifications when a window
 //! hits its limit.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WindowEvent};
 use usage_core::keystore::CredentialStore;
 
 use crate::commands::{self, Snapshot};
-use crate::flyout::{self, Action, Flyout, Rect, Step};
+use crate::flyout::{self, Action, Flyout, Gate, Rect, Step};
 use crate::host::{menu_lines, Host, UI_TICK};
 use crate::update::{self, State, Updater};
 
@@ -50,6 +52,8 @@ pub struct Shell {
     pub flyout: Mutex<Flyout>,
     /// The content height the page asked for, logical px ([`commands::set_panel_height`]).
     pub height: Mutex<f64>,
+    /// The close watchdog's switch: `perform` turns it with the window.
+    pub gate: Arc<Gate>,
     /// The readings last sent to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
     /// reading is.
@@ -88,7 +92,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::get_update_state,
             commands::install_update,
-            commands::panel_hover,
+            commands::panel_editing,
             commands::set_panel_height,
             commands::close_panel,
         ])
@@ -98,6 +102,7 @@ pub fn run() {
             tray: Mutex::new(None),
             flyout: Mutex::new(Flyout::default()),
             height: Mutex::new(FIRST_HEIGHT),
+            gate: Arc::new(Gate::new()),
             pushed: Mutex::new(None),
         })
         .setup(|app| {
@@ -146,6 +151,10 @@ pub fn run() {
                 })
                 .build(app)?;
             *app.state::<Shell>().tray.lock().unwrap() = Some(tray);
+
+            // The close watchdog: one thread for the life of the app,
+            // parked until the flyout is first shown.
+            start_watchdog(app.handle(), Arc::clone(&app.state::<Shell>().gate))?;
 
             // The panel (tauri.conf.json: hidden, no decorations, on top,
             // never in the taskbar) is placed and shown by `show_panel`;
@@ -247,7 +256,8 @@ fn build_menu(app: &AppHandle<Rtauri>, update: &State) -> tauri::Result<tauri::m
 // -------------------------------------------------------------- flyout ----
 
 /// Moves the flyout's state machine with `f` and does what the resulting
-/// [`Step`] says: show (with or without focus), hide, arm a timer.
+/// [`Step`] says: show (with or without focus), hide, arm a timer. Showing
+/// and hiding also turn the watchdog's gate (`start_watchdog`).
 fn with_flyout(app: &AppHandle<Rtauri>, f: impl FnOnce(&mut Flyout) -> Step) {
     let step = {
         let shell = app.state::<Shell>();
@@ -259,8 +269,12 @@ fn with_flyout(app: &AppHandle<Rtauri>, f: impl FnOnce(&mut Flyout) -> Step) {
 
 fn perform(app: &AppHandle<Rtauri>, step: Step) {
     match step.action {
-        Action::Show { focus } => show_panel(app, focus),
+        Action::Show { focus } => {
+            show_panel(app, focus);
+            app.state::<Shell>().gate.set(true);
+        }
         Action::Hide => {
+            app.state::<Shell>().gate.set(false);
             if let Some(panel) = app.get_webview_window(PANEL) {
                 let _ = panel.hide();
             }
@@ -282,9 +296,74 @@ fn arm(app: &AppHandle<Rtauri>, armed: flyout::Armed) {
         let handle2 = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let on_icon = cursor_on_icon(&handle2);
-            with_flyout(&handle2, |f| f.fired(armed.timer, armed.ticket, on_icon))
+            with_flyout(&handle2, |f| f.fired(armed.ticket, on_icon))
         });
     });
+}
+
+// ---------------------------------------------------------- the watchdog ---
+
+/// The close watchdog: one thread for the life of the app, parked in the
+/// gate while the flyout is hidden and polling it every [`flyout::POLL`]
+/// while it is shown. The poll itself ([`watchdog_tick`]) runs on the main
+/// thread, where the state machine lives; `run_on_main_thread` failing
+/// means the app is on its way out, and the thread ends with it.
+fn start_watchdog(app: &AppHandle<Rtauri>, gate: Arc<Gate>) -> std::io::Result<()> {
+    let handle = app.clone();
+    std::thread::Builder::new()
+        .name("maxtokens-watchdog".into())
+        .spawn(move || loop {
+            gate.wait_shown();
+            let tick = handle.clone();
+            let _ = handle.run_on_main_thread(move || watchdog_tick(&tick));
+            std::thread::sleep(flyout::POLL);
+        })?;
+    Ok(())
+}
+
+/// One poll: the cursor against the panel's outer rect (frame included)
+/// and the tray icon's, and whether the window has the foreground, into
+/// [`Flyout::poll`] — which closes an unfocused flyout the cursor has left.
+fn watchdog_tick(app: &AppHandle<Rtauri>) {
+    let Some(panel) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    let (Ok(cursor), Ok(position), Ok(size), Some(focused)) = (
+        app.cursor_position(),
+        panel.outer_position(),
+        panel.outer_size(),
+        foreground(&panel),
+    ) else {
+        return;
+    };
+    let outer = Rect {
+        x: position.x,
+        y: position.y,
+        w: size.width as i32,
+        h: size.height as i32,
+    };
+    let icon = icon_rect(app);
+    with_flyout(app, |f| {
+        f.poll((cursor.x, cursor.y), outer, icon, focused, Instant::now())
+    });
+}
+
+/// Whether `panel` is the foreground window — the one the user is working
+/// in. Not tao's `is_focused()`: that is the top-level HWND's own Win32
+/// focus, which is gone the moment the WebView2 child takes it (every click
+/// into the page) while the window is very much in use. `None` without a
+/// handle (the window is going away), and the poll is skipped.
+#[cfg(windows)]
+fn foreground(panel: &tauri::WebviewWindow<Rtauri>) -> Option<bool> {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let hwnd = panel.hwnd().ok()?;
+    // SAFETY: `GetForegroundWindow` has no preconditions.
+    Some(unsafe { GetForegroundWindow() } == hwnd)
+}
+
+#[cfg(not(windows))]
+fn foreground(panel: &tauri::WebviewWindow<Rtauri>) -> Option<bool> {
+    panel.is_focused().ok()
 }
 
 /// Brings the flyout up over the tray icon. `focus` only for a click: a
@@ -446,12 +525,9 @@ fn second_launch(app: &AppHandle<Rtauri>, args: &[String]) {
     }
 }
 
-/// The page's `panel_hover`: pointer on the panel, a text field focused.
-/// The cursor's real position (on the icon or not) goes with it — the tray
-/// only notices a leave after a second move on the icon.
-pub(crate) fn panel_hover(app: &AppHandle<Rtauri>, inside: bool, editing: bool) {
-    let on_icon = cursor_on_icon(app);
-    with_flyout(app, |f| f.panel_hover(inside, editing, on_icon));
+/// The page's `panel_editing`: a text field has focus.
+pub(crate) fn panel_editing(app: &AppHandle<Rtauri>, editing: bool) {
+    with_flyout(app, |f| f.editing(editing));
 }
 
 /// The page's `set_panel_height`: how tall its content is (logical px).
