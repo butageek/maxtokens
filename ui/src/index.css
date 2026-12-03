@@ -1,18 +1,71 @@
 @import "tailwindcss";
 
-/* The panel is a small popover: compact type, no scrollbars unless needed. */
 @theme {
   --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-html,
-body,
-#root {
-  height: 100%;
+/* The window follows the system dark/light preference (Tailwind's `dark:`).
+   14px base type on an 8px rhythm: p-2/p-4, gap-2/gap-4, h-8/h-10, header h-12. */
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-slate-100 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+    font-size: 0.875rem;
+    line-height: 1.5;
+  }
+
+  button,
+  input {
+    font: inherit;
+  }
+
+  :where(button):focus-visible,
+  :where(input):focus-visible {
+    @apply outline-2 outline-offset-2 outline-slate-500;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(148 163 184 / 0.5) transparent;
+  }
 }
 
-body {
-  @apply antialiased select-none;
-  font-size: 13px;
+@layer components {
+  .card {
+    @apply rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900;
+  }
+
+  .section-title {
+    @apply text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400;
+  }
+
+  .btn {
+    @apply inline-flex h-10 items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 text-sm font-medium text-slate-900 hover:bg-slate-50 active:bg-slate-100 disabled:cursor-default disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:active:bg-slate-700;
+  }
+
+  .btn-primary {
+    @apply inline-flex h-10 items-center justify-center gap-2 rounded-md bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-700 active:bg-slate-800 disabled:cursor-default disabled:opacity-50 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 dark:active:bg-slate-300;
+  }
+
+  .badge {
+    @apply inline-block rounded bg-sky-500/10 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-sky-700 dark:text-sky-300;
+  }
+
+  .badge-ok {
+    @apply bg-emerald-500/10 text-emerald-700 dark:text-emerald-400;
+  }
+
+  .badge-danger {
+    @apply bg-rose-500/10 text-rose-700 dark:text-rose-400;
+  }
+
+  .input {
+    @apply h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500;
+  }
 }

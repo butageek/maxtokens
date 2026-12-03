@@ -1,135 +1,124 @@
-// Where the panel gets its data.
-//
-// The tray app (src-tauri) injects readings by evaluating
-// `window.__MAXTOKENS__ = <Usage[]>` and dispatching `maxtokens:usage` on
-// `window` after every refresh. Until that injection lands (plain `vite dev`,
-// storybook, tests) we render a mock with the same shape. The hook polls the
-// global once a second too, so a bare assignment without the event is picked up.
+// Where the page gets its data: the MaxTokens shell (typed IPC, ipc.ts), or
+// — only when built with MAXTOKENS_DEMO=1 — the in-memory demo in demo.ts.
+// Outside both (a plain `vite dev`), the page says so; it never invents data.
+// `DEMO` is a build-time constant, so a production bundle tree-shakes demo.ts
+// away entirely (npm run build && grep -c demo dist/assets/*.js → 0).
 
-import { useEffect, useState } from 'react'
-import type { Usage } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import { demoBackend } from './demo'
+import { hashFlags } from './hash'
+import {
+  isTauri,
+  tauriBackend,
+  type Backend,
+  type KeysView,
+  type Snapshot,
+  type TestResult,
+  type UpdateView,
+} from '../ipc'
+import type { ProviderId } from '../types'
 
-export const USAGE_EVENT = 'maxtokens:usage'
+export type Mode = 'loading' | 'app' | 'demo' | 'none'
+export type View = 'main' | 'settings'
 
-declare global {
-  interface Window {
-    /** Injected by the Rust host: the latest `Usage[]`. */
-    __MAXTOKENS__?: Usage[]
-  }
+/** The view to open on: `#settings` deep-links to the settings view. */
+export function initialView(): View {
+  return hashFlags().has('settings') ? 'settings' : 'main'
 }
 
-/** The injected readings, or null when the host has not provided any. */
-export function injected(): Usage[] | null {
-  const value = window.__MAXTOKENS__
-  return Array.isArray(value) ? value : null
+/** True when the bundle was built with demo data (`MAXTOKENS_DEMO=1`). */
+export const DEMO = Boolean(import.meta.env.MAXTOKENS_DEMO)
+
+async function loadBackend(): Promise<Backend | null> {
+  if (isTauri()) return tauriBackend
+  if (DEMO) return demoBackend()
+  return null
 }
 
-export function subscribe(callback: () => void): () => void {
-  window.addEventListener(USAGE_EVENT, callback)
-  return () => window.removeEventListener(USAGE_EVENT, callback)
+export interface AppActions {
+  refresh(): Promise<void>
+  setKey(provider: ProviderId, key: string): Promise<void>
+  removeKey(provider: ProviderId): Promise<void>
+  testKey(provider: ProviderId, key: string): Promise<TestResult>
+  checkForUpdates(): Promise<void>
+  installUpdate(): Promise<void>
+  openReleasesPage(): Promise<void>
 }
 
-/** Deterministic mock for development: two providers, every window kind. */
-export function mockUsage(now: number = Date.now()): Usage[] {
-  const minutes = (n: number) => new Date(now + n * 60_000).toISOString()
-  const days = (n: number) => new Date(now + n * 86_400_000).toISOString()
-  return [
-    {
-      provider: 'zai',
-      name: 'z.ai GLM Coding Plan',
-      plan: 'Pro',
-      interval_secs: 300,
-      fetched_at: new Date(now - 12_000).toISOString(),
-      windows: [
-        {
-          id: 'five-hour',
-          label: '5-hour',
-          used_percent: 22,
-          remaining_percent: 78,
-          resets_at: minutes(133),
-          scope: 'shared',
-          status: 'ok',
-        },
-        {
-          id: 'weekly',
-          label: 'Weekly',
-          used_percent: 25,
-          remaining_percent: 75,
-          resets_at: days(4.1),
-          scope: 'shared',
-          status: 'ok',
-        },
-        {
-          id: 'mcp',
-          label: 'MCP monthly',
-          used_percent: 45,
-          remaining_percent: 55,
-          resets_at: null,
-          scope: 'tools',
-          status: 'ok',
-          amount: { used: 1828, total: 4000, unit: 'calls' },
-        },
-      ],
-    },
-    {
-      provider: 'opencode-go',
-      name: 'OpenCode Go',
-      interval_secs: 300,
-      // Fetched 11 minutes ago on a 5-minute interval → stale.
-      fetched_at: new Date(now - 660_000).toISOString(),
-      windows: [
-        {
-          id: 'rolling',
-          label: '5-hour',
-          used_percent: 30,
-          remaining_percent: 70,
-          resets_at: minutes(65),
-          scope: 'shared',
-          status: 'ok',
-        },
-        {
-          id: 'weekly',
-          label: 'Weekly',
-          used_percent: 100,
-          remaining_percent: 0,
-          resets_at: days(2),
-          scope: 'shared',
-          status: 'rate_limited',
-        },
-        {
-          id: 'monthly',
-          label: 'Monthly',
-          used_percent: 50,
-          remaining_percent: 50,
-          resets_at: days(20.5),
-          scope: 'shared',
-          status: 'ok',
-        },
-      ],
-      error: 'HTTP 503 from https://opencode.ai/inference/go/v1/usage: upstream unavailable',
-    },
-  ]
+export interface AppData {
+  mode: Mode
+  /** Milliseconds, ticking once a second (countdowns and age). */
+  now: number
+  view: View
+  setView(view: View): void
+  snapshot: Snapshot | null
+  keys: KeysView | null
+  update: UpdateView | null
+  actions: AppActions
 }
 
-/** Readings plus a `now` that ticks every second (for countdowns and age). */
-export function useUsage(): { usage: Usage[]; now: number; source: 'injected' | 'mock' } {
-  const [usage, setUsage] = useState<Usage[] | null>(() => injected())
+/** Connects to the backend once, keeps the readings, keys and updater state
+ * current (events), and exposes the commands as promises. */
+export function useApp(): AppData {
+  const backend = useRef<Backend | null>(null)
+  const [mode, setMode] = useState<Mode>('loading')
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [keys, setKeys] = useState<KeysView | null>(null)
+  const [update, setUpdate] = useState<UpdateView | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [view, setViewState] = useState<View>(initialView)
 
   useEffect(() => {
-    const refresh = () => setUsage(injected())
-    const unsubscribe = subscribe(refresh)
-    const timer = window.setInterval(() => {
-      refresh()
-      setNow(Date.now())
-    }, 1000)
+    let disposed = false
+    const unlisten: Array<() => void> = []
+    loadBackend().then(async (b) => {
+      if (disposed) return
+      backend.current = b
+      if (!b) {
+        setMode('none')
+        return
+      }
+      const [snap, k, u] = await Promise.all([b.getUsage(), b.getKeys(), b.getUpdateState()])
+      if (disposed) return
+      setSnapshot(snap)
+      setKeys(k)
+      setUpdate(u)
+      setMode(b.mode)
+      unlisten.push(
+        await b.onUsage((s) => setSnapshot(s)),
+        await b.onUpdate((v) => setUpdate(v)),
+      )
+    })
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => {
-      unsubscribe()
+      disposed = true
+      unlisten.forEach((f) => f())
       window.clearInterval(timer)
     }
   }, [])
 
-  return usage
-    ? { usage, now, source: 'injected' }
-    : { usage: mockUsage(now), now, source: 'mock' }
+  const setView = (next: View) => {
+    setViewState(next)
+    history.replaceState(null, '', next === 'settings' ? '#settings' : location.pathname)
+  }
+
+  const b = (): Backend => {
+    if (!backend.current) throw new Error('The MaxTokens shell is not connected.')
+    return backend.current
+  }
+
+  const actions: AppActions = {
+    refresh: async () => {
+      const s = await b().refresh()
+      setSnapshot(s)
+    },
+    setKey: async (provider, key) => setKeys(await b().setKey(provider, key)),
+    removeKey: async (provider) => setKeys(await b().removeKey(provider)),
+    testKey: (provider, key) => b().testKey(provider, key),
+    checkForUpdates: async () => b().checkForUpdates(),
+    installUpdate: async () => b().installUpdate(),
+    openReleasesPage: async () => b().openReleasesPage(),
+  }
+
+  return { mode, now, view, setView, snapshot, keys, update, actions }
 }

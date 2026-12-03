@@ -7,6 +7,9 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   base: './',
+  // MAXTOKENS_DEMO=1 builds the panel with demo data (src/data/demo.ts);
+  // unset, the mock is not part of the bundle.
+  envPrefix: 'MAXTOKENS_',
   build: {
     outDir: 'dist',
     emptyOutDir: true,

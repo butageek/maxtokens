@@ -2,27 +2,26 @@
 
 import type { QuotaWindow, Usage } from '../types'
 
-const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' })
-
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
+// The compact countdown works in whole seconds.
+const DAY_SECS = DAY / 1000
+const HOUR_SECS = HOUR / 1000
 
-/** "in 2 hours", "in 3 days", "now" — or null when there is no reset time. */
+/** `2h 13m`, `4d 2h`, `5m`, `now` until a reset — or null when there is no reset time. */
 export function countdown(resetsAt: string | null | undefined, now: number): string | null {
   if (!resetsAt) return null
   const at = Date.parse(resetsAt)
   if (Number.isNaN(at)) return null
-  const remaining = at - now
-  if (remaining <= 0) return 'now'
-  const minutes = Math.round(remaining / MINUTE)
-  // Positive values are the future in Intl.RelativeTimeFormat ("in 2 hours").
-  if (minutes < 60) return rtf.format(minutes, 'minute')
-  const hours = Math.round(remaining / HOUR)
-  if (hours < 24) return rtf.format(hours, 'hour')
-  const days = Math.round(remaining / DAY)
-  if (days < 60) return rtf.format(days, 'day')
-  return rtf.format(Math.round(days / 30), 'month')
+  const secs = Math.round((at - now) / 1000)
+  if (secs <= 0) return 'now'
+  const days = Math.floor(secs / DAY_SECS)
+  const hours = Math.floor((secs % DAY_SECS) / HOUR_SECS)
+  const minutes = Math.floor((secs % HOUR_SECS) / 60)
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${minutes}m`
+  return `${minutes}m`
 }
 
 /** "12s ago", "5m ago" — or null when never fetched. */
@@ -56,6 +55,26 @@ export function tone(window: QuotaWindow): 'ok' | 'warn' | 'danger' {
   return 'ok'
 }
 
+export type DotStatus = 'ok' | 'warn' | 'error' | 'waiting'
+
+/** The header's status dot for a provider: red when it never answered,
+ * grey while it has not yet, amber when the latest fetch failed or the
+ * reading is stale or a window runs low, green otherwise. */
+export function dotStatus(usage: Usage, now: number): DotStatus {
+  if (!usage.fetched_at) return usage.error ? 'error' : 'waiting'
+  if (usage.error || isStale(usage, now)) return 'warn'
+  if (usage.windows.some((w) => tone(w) !== 'ok')) return 'warn'
+  return 'ok'
+}
+
+/** The dot in words (tooltips). */
+export const DOT_LABEL: Record<DotStatus, string> = {
+  ok: 'up to date',
+  warn: 'attention',
+  error: 'error',
+  waiting: 'waiting',
+}
+
 /** "12.0k / 20k credits", "1.8k / 4k calls" */
 export function amount(w: QuotaWindow): string | null {
   if (!w.amount) return null
@@ -73,7 +92,7 @@ function trim(n: number): string {
   return n.toFixed(n < 10 ? 1 : 0).replace(/\.0$/, '')
 }
 
-/** The worst window of a provider — the one to put in the tray tooltip. */
+/** The worst window of a provider — the one to put in a tooltip. */
 export function tightest(usage: Usage): QuotaWindow | null {
   return usage.windows.reduce<QuotaWindow | null>(
     (worst, w) => (!worst || w.remaining_percent < worst.remaining_percent ? w : worst),
@@ -89,7 +108,7 @@ export function summarize(usage: Usage): string {
     .join(' · ')
 }
 
-/** Local time "14:05" for a reset stamp's tooltip. */
+/** Local time "Nov 21, 14:05" for a reset stamp's tooltip. */
 export function clock(iso: string | null | undefined): string | null {
   if (!iso) return null
   const at = Date.parse(iso)

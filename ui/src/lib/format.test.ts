@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner; TypeScript is stripped natively).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compact, countdown, fetchedAgo, isStale, summarize, tone } from './format.ts'
+import { compact, countdown, dotStatus, fetchedAgo, isStale, summarize, tone } from './format.ts'
 import type { QuotaWindow, Usage } from '../types.ts'
 
 const MINUTE = 60_000
@@ -24,20 +24,18 @@ function window(overrides: Partial<QuotaWindow>): QuotaWindow {
   }
 }
 
-test('countdown uses RelativeTimeFormat for the future', () => {
-  // Locale-dependent wording, so assert on the unit and the sign instead of exact text.
-  const en = new Intl.RelativeTimeFormat('en', { numeric: 'auto' })
+function usage(overrides: Partial<Usage> = {}): Usage {
+  return { provider: 'zai', name: 'z.ai GLM Coding Plan', interval_secs: 300, windows: [], ...overrides }
+}
+
+test('countdown is compact and never negative', () => {
   assert.equal(countdown(null, now), null)
   assert.equal(countdown('garbage', now), null)
   assert.equal(countdown(iso(-5_000), now), 'now')
-  assert.equal(countdown(iso(5 * MINUTE), now), en.format(5, 'minute'))
-  assert.equal(countdown(iso(2 * HOUR + 13 * MINUTE), now), en.format(2, 'hour'))
-  assert.equal(countdown(iso(4 * DAY + 2 * HOUR), now), en.format(4, 'day'))
-})
-
-test('countdown reads naturally in English', () => {
-  assert.equal(countdown(iso(2 * HOUR), now), 'in 2 hours')
-  assert.equal(countdown(iso(DAY + HOUR), now), 'tomorrow')
+  assert.equal(countdown(iso(5 * MINUTE), now), '5m')
+  assert.equal(countdown(iso(2 * HOUR + 13 * MINUTE + 30_000), now), '2h 13m')
+  assert.equal(countdown(iso(4 * DAY + 2 * HOUR), now), '4d 2h')
+  assert.equal(countdown(iso(DAY), now), '1d 0h')
 })
 
 test('fetchedAgo is coarse and never negative', () => {
@@ -49,11 +47,10 @@ test('fetchedAgo is coarse and never negative', () => {
 })
 
 test('stale means older than twice the interval; never-fetched is not stale', () => {
-  const usage = { provider: 'zai', name: 'z.ai', interval_secs: 300, windows: [] } as Usage
-  assert.equal(isStale(usage, now), false)
-  assert.equal(isStale({ ...usage, fetched_at: iso(-599_000) }, now), false)
-  assert.equal(isStale({ ...usage, fetched_at: iso(-600_000) }, now), true)
-  assert.equal(isStale({ ...usage, interval_secs: 60, fetched_at: iso(-600_000) }, now), true)
+  assert.equal(isStale(usage(), now), false)
+  assert.equal(isStale(usage({ fetched_at: iso(-599_000) }), now), false)
+  assert.equal(isStale(usage({ fetched_at: iso(-600_000) }), now), true)
+  assert.equal(isStale(usage({ interval_secs: 60, fetched_at: iso(-600_000) }), now), true)
 })
 
 test('tone, compact and summarize', () => {
@@ -65,12 +62,28 @@ test('tone, compact and summarize', () => {
   assert.equal(compact(1_828), '1.8k')
   assert.equal(compact(12_000), '12k')
   assert.equal(compact(2_500_000), '2.5M')
-  const usage: Usage = {
-    provider: 'zai',
-    name: 'z.ai',
-    interval_secs: 300,
-    windows: [window({ id: 'five-hour', label: '5-hour', remaining_percent: 78.4 }), window({ id: 'weekly', label: 'Weekly', remaining_percent: 0, status: 'rate_limited' })],
-  }
-  assert.equal(summarize(usage), '5-hour 78% left · Weekly LIMITED')
-  assert.equal(summarize({ ...usage, windows: [], error: 'x' }), 'no reading')
+  const full = usage({
+    windows: [
+      window({ id: 'five-hour', label: '5-hour', remaining_percent: 78.4 }),
+      window({ id: 'weekly', label: 'Weekly', remaining_percent: 0, status: 'rate_limited' }),
+    ],
+  })
+  assert.equal(summarize(full), '5-hour 78% left · Weekly LIMITED')
+  assert.equal(summarize(usage({ error: 'x' })), 'no reading')
+})
+
+test('the status dot follows the reading', () => {
+  const fresh = iso(-12_000)
+  const good = usage({ fetched_at: fresh, windows: [window({ remaining_percent: 78 })] })
+  assert.equal(dotStatus(usage(), now), 'waiting')
+  assert.equal(dotStatus(usage({ error: 'x' }), now), 'error', 'never answered: red')
+  assert.equal(dotStatus(good, now), 'ok')
+  assert.equal(dotStatus(usage({ ...good, error: 'HTTP 503' }), now), 'warn', 'last fetch failed')
+  assert.equal(dotStatus(usage({ ...good, fetched_at: iso(-11 * MINUTE) }), now), 'warn', 'stale')
+  assert.equal(
+    dotStatus(usage({ fetched_at: fresh, windows: [window({ remaining_percent: 25 })] }), now),
+    'warn',
+    'a window runs low',
+  )
+  assert.equal(dotStatus(usage({ fetched_at: fresh, windows: [] }), now), 'ok', 'answered, nothing to warn about')
 })
