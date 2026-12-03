@@ -80,7 +80,9 @@ install unit and the official installer is the upgrader**; the tray app's
 
 - **Release flow:** bump `[workspace.package] version` in `Cargo.toml`,
   commit to `main`, `git tag -a vX.Y.Z -m "<notes>"` (the tag body becomes the
-  release notes), `git push origin vX.Y.Z`. `.github/workflows/release.yml`
+  release notes; annotated tags only — `release.yml` re-fetches the tag object
+  and fails on a lightweight tag or a message under 80 bytes),
+  `git push origin vX.Y.Z`. `.github/workflows/release.yml`
   builds on `windows-latest` **MSVC** with the static CRT
   (`RUSTFLAGS=-C target-feature=+crt-static`: user machines may lack the VC++
   redistributable), refuses an exe that imports a DLL we do not ship

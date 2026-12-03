@@ -5,7 +5,11 @@
 #                                   install unit, what tools/install.ps1 fetches
 #   SHA256SUMS.txt                  checksum of the zip — the installer refuses
 #                                   a zip that does not match it
-#   release notes                   the body of the annotated tag
+#   release notes                   the message of the annotated tag object
+#
+# actions/checkout leaves refs/tags/<tag> lightweight even with fetch-depth: 0
+# (it re-fetches the tag as +<commit>:refs/tags/<tag>), so the notes step
+# fetches the tag object back by name and refuses anything but an annotated tag.
 #
 # No NSIS bundle and no tauri-action: a plain `cargo build --release` (the
 # app crate embeds ui/dist at compile time, so the UI is built first), with
@@ -40,8 +44,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          # The release notes are the annotated tag's message: fetch the tag
-          # object, not just the commit it points to.
+          # Full history. The tag object itself is re-fetched by the notes step
+          # below: checkout ends with refs/tags/<tag> pointing at the commit.
           fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
@@ -70,6 +74,37 @@ jobs:
           fi
           echo "Releasing $CARGO_VER"
 
+      - name: Fetch the annotated tag object (the release notes)
+        shell: bash
+        run: |
+          TAG="$GITHUB_REF_NAME"
+          # checkout's first fetch (fetch-depth: 0) does bring the annotated tag
+          # in, then re-fetches it as +<commit>:refs/tags/<tag>: GITHUB_SHA is
+          # the commit while `git rev-parse refs/tags/<tag>` is the tag object,
+          # so its "did the ref move?" test always fails. The tag is left
+          # lightweight and %(contents) is the commit's message — v0.1.0 was
+          # published with that as its body. Fetch the tag object back by name.
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          TYPE="$(git cat-file -t "$TAG")"
+          if [ "$TYPE" != "tag" ]; then
+            echo "refs/tags/$TAG is a $TYPE, not a tag object: releases must be annotated tags." >&2
+            echo "Re-tag: git tag -a -f $TAG -m \"<notes>\" <commit> && git push -f origin $TAG" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          git tag -l --format='%(contents)' "$TAG" > dist/notes.md
+          BYTES="$(wc -c < dist/notes.md | tr -d '[:space:]')"
+          if [ "$BYTES" -lt 80 ]; then
+            echo "The $TAG tag's message is $BYTES bytes — too short to be release notes." >&2
+            exit 1
+          fi
+          if [ "$(cat dist/notes.md)" = "$(git log -1 --format=%B "$TAG")" ] || \
+             [ "$(cat dist/notes.md)" = "$(git log -1 --format=%s "$TAG")" ]; then
+            echo "The $TAG tag's message is the commit's message — the tag object was not resolved." >&2
+            exit 1
+          fi
+          echo "Release notes: $BYTES bytes from the $TAG tag object"
+
       - name: Build UI (type-checks, unit-tests and bundles the panel)
         working-directory: ui
         run: |
@@ -87,19 +122,13 @@ jobs:
         shell: bash
         run: python tools/check_dll_imports.py target/release/maxtokens.exe
 
-      - name: Package (zip + SHA256SUMS.txt + release notes)
+      - name: Package (zip + SHA256SUMS.txt; notes.md came from the tag step)
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
           mkdir -p dist
           python tools/package.py target/release/maxtokens.exe "$VER" dist
           (cd dist && sha256sum "maxtokens-${VER}-win64.zip" > SHA256SUMS.txt)
-          # Release notes = the annotated tag's message; a lightweight tag has
-          # none, so fall back to a one-liner rather than an empty body.
-          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > dist/notes.md
-          if ! grep -q '[^[:space:]]' dist/notes.md; then
-            echo "MaxTokens $GITHUB_REF_NAME" > dist/notes.md
-          fi
           ls -l dist
           cat dist/SHA256SUMS.txt
 
