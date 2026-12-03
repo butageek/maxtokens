@@ -1,6 +1,7 @@
 # Continuous integration: Rust gates on Ubuntu (fmt, clippy, tests — the Tauri
 # crate excepted: it needs webkit2gtk on Linux and is covered by the Windows
-# job), the UI build, and the tray app linted and tested on Windows (MSVC).
+# job), the release gate's own unit tests, the UI build, and the tray app
+# linted and tested on Windows (MSVC).
 #
 # Runs on pull requests, manual dispatch, and every push to main (this repo
 # lands directly on main). Releases are cut by release.yml (tag `v*`).
@@ -40,6 +41,11 @@ jobs:
 
       - name: Unit tests
         run: cargo test --workspace --exclude maxtokens
+
+      # The release gate (tools/check_dll_imports.py) has no exe to run on
+      # until release.yml; its parser and allowlist are tested on synthetic PEs.
+      - name: Release gate tests (tools/check_dll_imports.py)
+        run: python3 -m unittest discover -s tools/tests
 
       - uses: actions/setup-node@v5
         with:

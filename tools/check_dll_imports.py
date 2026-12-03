@@ -14,22 +14,46 @@ Usage: check_dll_imports.py <path-to-exe>
 import struct
 import sys
 
+# DLLs that ship with Windows itself (System32 on every supported release),
+# so an import of them is not something the release has to carry. Exact names,
+# compared case-insensitively. Sources: Microsoft's API-set documentation
+# (api-ms-win-* / ext-ms-* names are contracts the loader maps onto the real
+# system DLLs) and the `#[link(name = "...")]` / raw-dylib `link!("x.dll")`
+# names in what a Tauri 2 app links on MSVC: wry, tao, webview2-com(+sys),
+# the enabled features of the `windows` / `windows-sys` crates (msimg32.dll =
+# muda's tray-menu AlphaBlend; dwmapi.dll, uxtheme.dll, comctl32.dll, imm32.dll
+# = tao's windows), Rust's std (kernel32, ntdll, ws2_32, advapi32, userenv,
+# bcryptprimitives) and the MSVC CRT (ucrtbase, msvcrt). Everything else —
+# the VC++ redistributable, WebView2Loader.dll, any third-party DLL — is
+# refused: ship it next to the exe or fix the build.
 SYSTEM_DLLS = {
     "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "combase.dll",
-    "comctl32.dll", "crypt32.dll", "dwmapi.dll", "gdi32.dll", "imm32.dll",
-    "kernel32.dll", "msvcrt.dll", "ncrypt.dll", "ntdll.dll", "ole32.dll",
-    "oleaut32.dll", "secur32.dll", "shell32.dll", "shlwapi.dll",
-    "ucrtbase.dll", "user32.dll", "userenv.dll", "ws2_32.dll",
+    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "cryptbase.dll",
+    "dbghelp.dll", "d2d1.dll", "d3d11.dll", "dnsapi.dll", "dwrite.dll",
+    "dwmapi.dll", "dxgi.dll", "gdi32.dll", "gdi32full.dll", "imagehlp.dll",
+    "imm32.dll", "iphlpapi.dll", "kernel32.dll", "kernelbase.dll",
+    "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
+    "ole32.dll", "oleacc.dll", "oleaut32.dll", "powrprof.dll", "propsys.dll",
+    "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shcore.dll", "shell32.dll",
+    "shlwapi.dll", "ucrtbase.dll", "user32.dll", "userenv.dll", "usp10.dll",
+    "uxtheme.dll", "version.dll", "windowscodecs.dll", "winhttp.dll",
+    "wininet.dll", "winmm.dll", "wintrust.dll", "wkscli.dll", "ws2_32.dll",
+    "wtsapi32.dll",
 }
+# API-set contract names (Windows API sets, e.g. api-ms-win-core-synch-l1-2-0
+# from std's futexes, api-ms-win-crt-* from a dynamic UCRT, ext-ms-* from the
+# SDK import libs): resolved by the loader to system DLLs, never shipped.
+API_SET_PREFIXES = ("api-ms-win-", "ext-ms-")
 
 
 def is_system(name: str) -> bool:
     lower = name.lower()
-    return lower in SYSTEM_DLLS or lower.startswith("api-ms-")
+    return lower in SYSTEM_DLLS or lower.startswith(API_SET_PREFIXES)
 
 
 def import_table(path: str) -> set:
-    data = open(path, "rb").read()
+    with open(path, "rb") as f:
+        data = f.read()
     if data[:2] != b"MZ":
         raise ValueError(f"{path} is not a Windows executable (no MZ signature)")
     pe = struct.unpack_from("<I", data, 0x3C)[0]
@@ -52,10 +76,12 @@ def import_table(path: str) -> set:
                 return roff + (rva - vaddr)
         return None
 
-    off = rva_to_off(import_rva) if import_rva else None
-    names = set()
+    if not import_rva:
+        raise ValueError(f"{path} has no import table")
+    off = rva_to_off(import_rva)
     if off is None:
-        return names
+        raise ValueError(f"import table RVA {import_rva:#x} is outside every section")
+    names = set()
     while True:
         entry = data[off : off + 20]
         if len(entry) < 20 or entry == b"\x00" * 20:
@@ -73,17 +99,19 @@ def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
+    exe = sys.argv[1]
     try:
-        foreign = sorted(d for d in import_table(sys.argv[1]) if not is_system(d))
+        imports = import_table(exe)
     except (ValueError, struct.error) as e:
-        print(f"FAIL: cannot read the import table of {sys.argv[1]}: {e}")
+        print(f"FAIL: cannot read the import table of {exe}: {e}")
         return 1
+    foreign = sorted(d for d in imports if not is_system(d))
     if foreign:
-        print("FAIL: maxtokens.exe imports non-system DLLs: " + ", ".join(foreign))
+        print(f"FAIL: {exe} imports non-system DLLs: " + ", ".join(foreign))
         print("      Build with RUSTFLAGS=-C target-feature=+crt-static on MSVC (never mingw),")
         print("      or ship the DLL next to the exe.")
         return 1
-    print("OK: maxtokens.exe imports only Windows system DLLs")
+    print(f"OK: {exe} imports only Windows system DLLs ({len(imports)}): " + ", ".join(sorted(imports)))
     return 0
 
 
