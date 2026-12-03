@@ -1,16 +1,285 @@
 @import "tailwindcss";
 
-@theme {
-  --font-sans: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --radius-flyout: 10px;
+/* ------------------------------------------------------------------ tokens --
+ * Fluent 2, Microsoft's design system — the reference is Windows 11 itself.
+ * The values are the Fluent UI "web" theme (`@fluentui/tokens`,
+ * webLightTheme / webDarkTheme, MIT): neutral greys, the brand blue and the
+ * success / warning / danger status colours, each with its foreground,
+ * background and border step. They are named the way shadcn/ui expects
+ * (`--background`, `--primary`, `--border`, `--radius`, …) so its components
+ * pick them up, plus the Fluent names the components here use directly.
+ *
+ * Dark follows the system: WebView2's `prefers-color-scheme` tracks the
+ * Windows app theme, and tao darkens the window title bars the same way. */
+
+:root {
+  color-scheme: light dark;
+
+  /* Surfaces: the app background, a card one step off it, a muted one further. */
+  --background: #ffffff; /* NeutralBackground1 */
+  --foreground: #242424; /* NeutralForeground1 */
+  --card: #fafafa; /* NeutralCardBackground */
+  --card-foreground: #242424;
+  --popover: #ffffff;
+  --popover-foreground: #242424;
+  --surface: #ffffff;
+  --surface-disabled: #f0f0f0; /* NeutralBackgroundDisabled */
+  --surface-card: #fafafa;
+  --surface-muted: #f5f5f5; /* NeutralBackground3 */
+  --subtle-hover: #f5f5f5; /* SubtleBackgroundHover */
+  --subtle-pressed: #e0e0e0; /* SubtleBackgroundPressed */
+
+  /* Text: primary, secondary, tertiary; disabled. */
+  --text-primary: #242424; /* NeutralForeground1 */
+  --text-secondary: #424242; /* NeutralForeground2 */
+  --text-tertiary: #616161; /* NeutralForeground3 */
+  --text-disabled: #bdbdbd; /* NeutralForegroundDisabled */
+  --muted: #f5f5f5;
+  --muted-foreground: #616161;
+
+  /* Brand (the accent): Windows blue, its tint, links. */
+  --primary: #0f6cbd; /* BrandBackground */
+  --primary-hover: #115ea3;
+  --primary-pressed: #0f548c;
+  --primary-foreground: #ffffff; /* NeutralForegroundOnBrand */
+  --secondary: #f5f5f5;
+  --secondary-foreground: #242424;
+  --accent: #f5f5f5;
+  --accent-foreground: #242424;
+  --brand-tint: #ebf3fc; /* BrandBackground2 */
+  --brand-tint-hover: #cfe4fa;
+  --link: #115ea3; /* BrandForegroundLink */
+  --link-hover: #0f548c;
+
+  /* Strokes: hairlines (1 px) and control outlines. */
+  --border: #e0e0e0; /* NeutralStroke2 — the hairline between sections */
+  --input: #d1d1d1; /* NeutralStroke1 — a control's outline */
+  --stroke: #e0e0e0;
+  --stroke-strong: #d1d1d1;
+  --stroke-accessible: #616161; /* NeutralStrokeAccessible */
+  --stroke-faint: #f0f0f0; /* NeutralStroke3 */
+  --stroke-disabled: #e0e0e0;
+  --ring: #0f6cbd; /* BrandStroke1 — the focus underline of a field */
+  --focus-inner: #000000; /* StrokeFocus2 — the 2 px focus stroke */
+  --focus-outer: #ffffff; /* StrokeFocus1 — the 1 px halo outside it */
+
+  /* Status: success, caution, danger (Fluent's success / warning / danger). */
+  --success: #107c10; /* StatusSuccessBackground3 — dots, bars */
+  --success-fg: #0e700e; /* StatusSuccessForeground1 */
+  --success-bg: #f1faf1; /* StatusSuccessBackground1 */
+  --success-border: #9fd89f; /* StatusSuccessBorder1 */
+  --caution: #f7630c;
+  --caution-fg: #bc4b09;
+  --caution-bg: #fff9f5;
+  --caution-border: #fdcfb4;
+  --danger: #c50f1f;
+  --danger-fg: #b10e1c;
+  --danger-bg: #fdf3f4;
+  --danger-border: #eeacb2;
+  --destructive: #c50f1f;
+  --destructive-foreground: #ffffff;
+
+  /* Progress tracks and the idle presence dot. */
+  --track: #e6e6e6; /* NeutralBackground6 */
+  --dot-neutral: #707070; /* NeutralForeground4 */
+
+  /* Radius: 8 px surfaces (the flyout, tooltips, cards), 6 px controls. */
+  --radius-surface: 8px;
+  --radius-control: 6px;
+  --radius-small: 4px;
+
+  /* Elevation — Fluent's shadow-8 / 16 / 28: an ambient blur plus a key
+   * offset, layered. (The flyout's own shadow is the DWM's, from
+   * `shadow: true` in tauri.conf.json; these are for what floats above it.) */
+  --shadow-ambient: rgba(0, 0, 0, 0.12);
+  --shadow-key: rgba(0, 0, 0, 0.14);
+  --elevation-8: 0 0 2px var(--shadow-ambient), 0 4px 8px var(--shadow-key);
+  --elevation-16: 0 0 2px var(--shadow-ambient), 0 8px 16px var(--shadow-key);
+  --elevation-28: 0 0 8px var(--shadow-ambient), 0 14px 28px var(--shadow-key);
 }
 
-/* The flyout follows the system dark/light preference (Tailwind's `dark:`).
-   13px base type on a 4/8px rhythm: p-2/p-3, gap-1/gap-2, h-6/h-7/h-8/h-9
-   rows, hairlines between providers instead of cards. The window is
-   transparent and undecorated (tauri.conf.json): the rounded `.flyout`
-   surface below is all the user sees. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #292929;
+    --foreground: #ffffff;
+    --card: #333333;
+    --card-foreground: #ffffff;
+    --popover: #383838; /* NeutralBackground1Hover: a step above the surface */
+    --popover-foreground: #ffffff;
+    --surface: #292929;
+    --surface-disabled: #141414;
+    --surface-card: #333333;
+    --surface-muted: #383838;
+    --subtle-hover: #383838;
+    --subtle-pressed: #2e2e2e;
+
+    --text-primary: #ffffff;
+    --text-secondary: #d6d6d6;
+    --text-tertiary: #adadad;
+    --text-disabled: #5c5c5c;
+    --muted: #383838;
+    --muted-foreground: #adadad;
+
+    --primary: #115ea3;
+    --primary-hover: #0f6cbd;
+    --primary-pressed: #0c3b5e;
+    --primary-foreground: #ffffff;
+    --secondary: #333333;
+    --secondary-foreground: #ffffff;
+    --accent: #383838;
+    --accent-foreground: #ffffff;
+    --brand-tint: #082338;
+    --brand-tint-hover: #0c3b5e;
+    --link: #479ef5;
+    --link-hover: #62abf5;
+
+    --border: #525252;
+    --input: #666666;
+    --stroke: #525252;
+    --stroke-strong: #666666;
+    --stroke-accessible: #adadad;
+    --stroke-faint: #3d3d3d;
+    --stroke-disabled: #424242;
+    --ring: #479ef5;
+    --focus-inner: #ffffff;
+    --focus-outer: #000000;
+
+    --success-fg: #54b054;
+    --success-bg: #052505;
+    --success-border: #107c10;
+    --caution-fg: #faa06b;
+    --caution-bg: #4a1e04;
+    --caution-border: #f7630c;
+    --danger-fg: #dc626d;
+    --danger-bg: #3b0509;
+    --danger-border: #c50f1f;
+
+    --track: #333333;
+    --dot-neutral: #999999;
+
+    --shadow-ambient: rgba(0, 0, 0, 0.24);
+    --shadow-key: rgba(0, 0, 0, 0.28);
+  }
+}
+
+/* Tailwind's view of the tokens: `bg-surface`, `text-text-secondary`,
+ * `border-stroke`, `rounded-md`, `shadow-16`, … */
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Segoe UI Web (West European)", system-ui,
+    -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-pressed: var(--primary-pressed);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-surface: var(--surface);
+  --color-surface-disabled: var(--surface-disabled);
+  --color-surface-card: var(--surface-card);
+  --color-surface-muted: var(--surface-muted);
+  --color-subtle-hover: var(--subtle-hover);
+  --color-subtle-pressed: var(--subtle-pressed);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-tertiary: var(--text-tertiary);
+  --color-text-disabled: var(--text-disabled);
+  --color-brand-tint: var(--brand-tint);
+  --color-brand-tint-hover: var(--brand-tint-hover);
+  --color-link: var(--link);
+  --color-link-hover: var(--link-hover);
+  --color-stroke: var(--stroke);
+  --color-stroke-strong: var(--stroke-strong);
+  --color-stroke-accessible: var(--stroke-accessible);
+  --color-stroke-faint: var(--stroke-faint);
+  --color-stroke-disabled: var(--stroke-disabled);
+  --color-success: var(--success);
+  --color-success-fg: var(--success-fg);
+  --color-success-bg: var(--success-bg);
+  --color-success-border: var(--success-border);
+  --color-caution: var(--caution);
+  --color-caution-fg: var(--caution-fg);
+  --color-caution-bg: var(--caution-bg);
+  --color-caution-border: var(--caution-border);
+  --color-danger: var(--danger);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
+  --color-track: var(--track);
+  --color-dot-neutral: var(--dot-neutral);
+
+  --radius-sm: var(--radius-small);
+  --radius-md: var(--radius-control);
+  --radius-lg: var(--radius-surface);
+  --radius-xl: 12px;
+
+  --shadow-8: var(--elevation-8);
+  --shadow-16: var(--elevation-16);
+  --shadow-28: var(--elevation-28);
+}
+
+/* The type ramp, compact: 12 px captions, a 13 px base (Fluent's body2),
+ * 14–16 px body and titles. 13 px base text, 12 px secondary, 16 px section
+ * titles — the line heights are Fluent's. Motion is Fluent's too: short
+ * decelerating entrances, accelerating exits. */
+@theme {
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.25rem;
+  --text-lg: 1rem;
+  --text-lg--line-height: 1.375rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+
+  --animate-fade-in: fade-in 150ms cubic-bezier(0, 0, 0, 1);
+  --animate-fade-out: fade-out 100ms cubic-bezier(1, 0, 1, 1);
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes fade-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+}
+
+/* One Vite app, two windows (src/data/routes.ts): the tray flyout
+ * (`data-view="flyout"`) and the settings window (`data-view="settings"`).
+ * The flyout's window is transparent and undecorated — the rounded `.flyout`
+ * surface is all the user sees, and its height is whatever the page measures
+ * (data/flyout.ts), so a scrollbar there is a sizing bug, not a feature: none
+ * are drawn, the views still scroll by wheel when a work area clips them.
+ * The settings window is an ordinary window: it paints its own background
+ * (the webview would otherwise stay white in dark mode) and scrolls normally. */
 @layer base {
   html,
   body,
@@ -21,86 +290,64 @@
   html {
     background: transparent;
     overflow: hidden;
+    font-family: var(--font-sans);
+    font-optical-sizing: auto;
   }
 
   body {
-    @apply overflow-hidden text-slate-800 antialiased dark:text-slate-100;
-    font-size: 0.8125rem;
-    line-height: 1.4;
+    margin: 0;
+    overflow: hidden;
     background: transparent;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    -webkit-font-smoothing: antialiased;
   }
 
-  button,
-  input {
-    font: inherit;
+  :root[data-view="settings"] {
+    background: var(--background);
+    overflow: auto;
   }
 
-  :where(button):focus-visible,
-  :where(input):focus-visible {
-    @apply outline-2 outline-offset-1 outline-slate-400;
+  :root[data-view="settings"] body {
+    overflow: visible;
   }
 
-  /* No scrollbars anywhere. The shell sizes the window to what the page
-     measures (data/flyout.ts), so a scrollbar is a sizing bug, not a
-     feature — and a classic one takes layout width, wrapping the text and
-     growing the content it was meant to serve. Only a work area too small
-     for the content clips it; the views still scroll, by wheel or touch. */
-  * {
+  :root[data-view="flyout"] * {
     scrollbar-width: none;
   }
 
-  ::-webkit-scrollbar {
+  :root[data-view="flyout"] ::-webkit-scrollbar {
     display: none;
     width: 0;
     height: 0;
   }
+
+  /* Settings scrollbars, Fluent-ish: thin, a grey thumb on the surface. */
+  :root[data-view="settings"] * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--stroke-accessible) transparent;
+  }
+
+  /* Fluent's focus stroke: 2 px (black on light, white on dark) with a 1 px
+   * halo of the opposite colour outside it, so it reads on any surface. */
+  :where(button, input, a, [tabindex]):focus-visible {
+    outline: 2px solid var(--focus-inner);
+    outline-offset: 1px;
+    box-shadow: 0 0 0 1px var(--focus-outer);
+  }
+
+  ::selection {
+    background: var(--brand-tint-hover);
+  }
 }
 
 @layer components {
-  /* The panel itself: the window's whole client area, rounded, with a
-     hairline so it reads against any desktop. */
+  /* The flyout surface: the window's whole client area, rounded 8 px, with
+   * a hairline so it reads against any desktop. */
   .flyout {
-    @apply relative flex h-full flex-col overflow-hidden border border-slate-200/90 bg-white select-none dark:border-slate-700/70 dark:bg-slate-900;
-    border-radius: var(--radius-flyout);
-  }
-
-  .section-label {
-    @apply text-[10px] font-semibold tracking-[0.08em] text-slate-400 uppercase dark:text-slate-500;
-  }
-
-  .btn {
-    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 hover:bg-slate-50 active:bg-slate-100 disabled:cursor-default disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800 dark:active:bg-slate-700;
-  }
-
-  .btn-primary {
-    @apply inline-flex h-8 items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-700 active:bg-slate-800 disabled:cursor-default disabled:opacity-50 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200 dark:active:bg-slate-300;
-  }
-
-  .btn-link {
-    @apply inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs text-slate-500 underline-offset-2 hover:text-slate-800 hover:underline dark:text-slate-400 dark:hover:text-slate-100;
-  }
-
-  .chip {
-    @apply inline-flex items-center rounded-full px-1.5 py-px text-[10px] font-medium tracking-wide whitespace-nowrap;
-  }
-
-  .chip-plan {
-    @apply bg-slate-900/10 text-slate-600 dark:bg-white/10 dark:text-slate-300;
-  }
-
-  .chip-ok {
-    @apply bg-emerald-500/15 text-emerald-700 dark:text-emerald-400;
-  }
-
-  .chip-env {
-    @apply bg-sky-500/15 text-sky-700 dark:text-sky-300;
-  }
-
-  .input {
-    @apply h-8 w-full rounded-md border border-slate-300 bg-white px-2.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:placeholder:text-slate-500;
-  }
-
-  .muted {
-    @apply text-slate-500 dark:text-slate-400;
+    @apply relative flex h-full flex-col overflow-hidden border bg-surface text-text-primary select-none;
+    border-color: var(--stroke);
+    border-radius: var(--radius-surface);
   }
 }

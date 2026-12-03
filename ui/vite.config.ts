@@ -1,3 +1,4 @@
+import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
@@ -6,6 +7,8 @@ import { defineConfig } from 'vite'
 // so the base must be relative and the output stays in ui/dist.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // `@/*` → `src/*`: how the shadcn/ui components (src/components/ui) import.
+  resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   base: './',
   // MAXTOKENS_DEMO=1 builds the panel with demo data (src/data/demo.ts);
   // unset, the mock is not part of the bundle.
