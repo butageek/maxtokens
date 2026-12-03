@@ -9,23 +9,54 @@ direct to `main`, no PRs. Keep it an MVP.
 
 A system-tray app (Rust, Tauri 2) showing how much of each AI coding-plan
 quota is left and when it resets — OpenCode Go and z.ai GLM Coding Plan
-(`api.z.ai`, international only) at launch — plus a CLI (`maxtokens-cli --json`)
-with the same data. Windows first; macOS/Linux later.
+(`api.z.ai`, international only) at launch — in a small window and the tray,
+plus a CLI (`maxtokens-cli --json`) with the same data. Windows first;
+macOS/Linux later.
 
 | Layer | Where | Rule |
 |---|---|---|
-| Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `scheduler.rs` (one thread per provider, last good reading kept). |
-| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. |
-| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (env keys → scheduler, tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested) and `app.rs` (tray, hidden panel toggled by click, UI thread, updater wiring). |
-| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom` only. Reads `window.__MAXTOKENS__` (injected by the app) or a mock. `npm run build` → `ui/dist`. |
+| Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs` (`trait Provider { id; usage }`; an `Unconfigured` slot fails with the "set <VAR>" hint, no network), `providers/` (one adapter per service; parsers are free functions tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp` for tests), `keys.rs` (env vars), `keystore.rs` (`trait KeyStore`; env-first `resolve`; `MemoryStore` for tests; `CredentialStore` = the `keyring` crate behind the `keyring` feature, which only the app crate enables), `scheduler.rs` (one thread per provider, last good reading kept). |
+| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. Env keys only. |
+| App | `src-tauri/` | Crate `maxtokens`. `host.rs` (keys → scheduler, rebuilt when a key changes; one-off key tests; tooltip/menu text; no Tauri types), `update.rs` (GitHub `releases/latest` check + in-place upgrade through `tools/install.ps1`; pure parts unit-tested), `commands.rs` (the page's typed commands) and `app.rs` (tray, the window, events to the page, updater wiring). |
+| UI | `ui/` | Vite + React + TypeScript + Tailwind v4, `react`/`react-dom`/`@tauri-apps/api` only. Typed IPC in `src/ipc.ts`: `get_usage` on load, then the `maxtokens:usage` / `maxtokens:update` events. `npm run build` → `ui/dist`. |
 
 ## Keys
 
-Environment variables only — no config file, no credential store:
-`OPENCODE_GO_API_KEY` (opencode.go) and `ZAI_API_KEY` (api.z.ai;
-`ZAI_API_BASE` overrides the host). The China site (`open.bigmodel.cn`) is out
-of scope — international only. A provider is queried when its variable is set.
-Windows: `setx ZAI_API_KEY <key>` then a new terminal.
+Two sources, one order — environment first, then the OS credential store
+(`keystore.rs`):
+
+- Environment variables: `OPENCODE_GO_API_KEY` (opencode.go) and `ZAI_API_KEY`
+  (api.z.ai; `ZAI_API_BASE` overrides the host). The China site
+  (`open.bigmodel.cn`) is out of scope — international only. Windows:
+  `setx ZAI_API_KEY <key>` then a new terminal. **The CLI reads these only.**
+- The app's settings view (gear in the header): paste a key, **Test** (one
+  request, nothing saved), **Save** → the OS credential store through the
+  `keyring` crate (Windows Credential Manager; service `maxtokens`, account =
+  provider id). `set_key` / `remove_key` rebuild the scheduler's jobs, so the
+  new key is polled right away. A provider whose variable is set shows
+  "environment" with the field disabled, and `set_key` refuses it: the
+  variable wins.
+
+The store is `usage-core`'s `keyring` feature — off by default (the CLI and
+the Linux gates never compile it), on in `src-tauri/Cargo.toml`. Tests use
+`MemoryStore`; nothing in `cargo test` touches a real credential store. Had
+`keyring` broken the Windows build or the gnu-target check, the fallback was
+a `%APPDATA%\maxtokens\config.toml` — it did not (only `advapi32.dll`, on the
+release gate's allowlist).
+
+## Window rules
+
+`tauri.conf.json` makes the panel a real window: native title bar
+(`decorations: true`, minimize + close, no maximize), `resizable`, 420×640
+(min 340×420), centered the first time. `tauri-plugin-window-state`
+(SIZE | POSITION only) restores where the user left it from
+`%APPDATA%\com.butageek.maxtokens\.window-state.json` and saves it on exit.
+It opens on every launch (the empty state's **Add API key** is the first-run
+path); the close button **hides** it to the tray — the app keeps running, Quit
+is only in the tray menu (one-line comment at the `CloseRequested` handler).
+Tray left-click toggles it (hide only when it is the focused window, else
+show); the tray menu's Open, a second launch and the Start menu always show.
+The popover-era blur-hide is gone.
 
 ## Environment
 
@@ -49,6 +80,7 @@ cargo test --workspace --exclude maxtokens
 python3 -m unittest discover -s tools/tests   # the release gate's own tests
 cd ui && npm ci && npm test && npm run build && cd ..
 cargo clippy --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings
+cargo clippy --release --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings   # CI lints the release profile too
 cargo run -p usage-cli -- --json                   # maxtokens-cli, reads the *_API_KEY variables
 npm ci && cd ui && npm ci && cd .. && npm run app:dev      # tray app (Windows)
 ```
@@ -57,8 +89,8 @@ No host smoke test: the first real run happens on a Windows machine with a
 CI-built artifact. Everything below the shell is unit-tested.
 
 The app crate's own tests (`cargo test -p maxtokens`: tray text, updater
-state machine and version compare) need the Windows job in CI — or a Linux
-box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
+state machine, version compare, the reconfiguring host and its key tests over
+a fake transport) need the Windows job in CI — or a Linux box with webkit2gtk. The PowerShell scripts have no runtime on the dev box
 either; on Linux they can be syntax-checked and dry-run with a portable
 `pwsh` (pass `-InstallDir` so everything stays in one folder). CI's Windows
 job parses both scripts (`Parser::ParseFile`, fail on errors) and lints the
@@ -67,10 +99,19 @@ only exists under `not(debug_assertions)`.
 
 ## Rust → UI bridge
 
-The UI thread evaluates `window.__MAXTOKENS__ = <Usage[]>;
-window.dispatchEvent(new Event('maxtokens:usage'))` whenever the readings
-change; `ui/src/data/source.ts` listens and falls back to demo data, so
-`npm run dev` in `ui/` shows the panel without Rust.
+Typed both ways (`ui/src/ipc.ts` ↔ `src-tauri/src/commands.rs`). The page
+starts with `get_usage` (a `Snapshot`: the `Usage[]` plus the startup error)
+and `get_keys` / `get_update_state`; after that the shell emits
+`maxtokens:usage` (a `Snapshot`, whenever the readings move) and
+`maxtokens:update` (the updater state) as Tauri events. The other commands:
+`refresh`, `set_key`, `remove_key`, `test_key` (one request on a blocking
+thread; a rejected key is an answer, not a failed command),
+`open_releases_page`, `check_for_updates`, `install_update`. Keys travel one
+way: the page only ever learns *whether* one is saved (`KeyInfo`).
+
+Outside the shell the page invents nothing: plain `vite dev` says it runs
+inside MaxTokens; `MAXTOKENS_DEMO=1 npm run dev` (in `ui/`) adds the mock
+(`src/data/demo.ts`, with `#empty`, `#env`, `#update`, `#settings` URL flags)or laying the panel out — a production build tree-shakes it away.
 
 ## Distribution & updates
 
@@ -178,7 +219,8 @@ opens a socket (mock transport) or reads a key variable.
 - Commit with the repo-local identity only (`git config user.email` is the
   `noreply` address; never touch global git config).
 - Code adapted from other MIT projects carries a one-line attribution comment.
-- Keys live in environment variables only; never in files, args or logs.
+- Keys live in the OS credential store or in environment variables — never in
+  files, args, logs, screenshots or commits.
 
 ## Release
 

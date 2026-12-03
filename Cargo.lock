@@ -2250,9 +2250,10 @@ dependencies = [
 
 [[package]]
 name = "maxtokens"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
+ "serde",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -4424,7 +4425,7 @@ dependencies = [
 
 [[package]]
 name = "usage-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -4434,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "usage-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "keyring",
