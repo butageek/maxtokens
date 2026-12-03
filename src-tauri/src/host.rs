@@ -437,9 +437,13 @@ mod tests {
     }
 
     fn fake_http() -> Arc<FakeHttp> {
+        // `src-tauri/..` is the repo root. (0.2.0–0.3.1 said `../..`, one level
+        // too far: these two tests failed on CI's Windows job — the only place
+        // they run in the real layout — and passed in the Linux scratch crate
+        // only because AGENTS.md mirrored the path.)
         let fixture = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../crates/usage-core/fixtures/zai_quota_intl.json"
+            "/../crates/usage-core/fixtures/zai_quota_intl.json"
         );
         Arc::new(FakeHttp {
             body: std::fs::read_to_string(fixture).expect("the synthetic z.ai fixture"),

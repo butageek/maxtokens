@@ -184,10 +184,10 @@ with webkit2gtk. On Linux they still run in a **scratch crate**: a
 throwaway package whose `lib.rs` pulls `flyout.rs`, `host.rs` and
 `update.rs` in with `#[path = "<repo>/src-tauri/src/…"]`, depending on
 `usage-core` (the `keyring` feature), `chrono`, `serde` and `serde_json`;
-the host tests read `../../crates/usage-core/fixtures` relative to the
-crate, so mirror the layout (`<scratch>/crates/usage-core` copied in, the
-package at `<scratch>/x/src-tauri`, a `[workspace.package]` for the
-inherited fields). The PowerShell scripts have no runtime on the dev box
+the host tests read `../crates/usage-core/fixtures` relative to the crate
+(`src-tauri/..` is the repo root), so mirror the layout
+(`<scratch>/crates/usage-core` copied in, the package at
+`<scratch>/src-tauri`, a `[workspace.package]` for the inherited fields). The PowerShell scripts have no runtime on the dev box
 either; on Linux they can be syntax-checked and dry-run with a portable
 `pwsh` (pass `-InstallDir` so everything stays in one folder). CI's Windows
 job parses both scripts (`Parser::ParseFile`, fail on errors) and lints the
