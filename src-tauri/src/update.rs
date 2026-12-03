@@ -23,18 +23,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::Serialize;
 use usage_core::http::{self, UreqHttp};
 
 /// `owner/repo` of the public repository.
 pub const REPO: &str = "butageek/maxtokens";
 /// The running version (`[workspace.package] version`).
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-/// Check for a newer release after startup. A constant until there is a
-/// settings UI; the tray's "Check for updates" works regardless.
+/// Check for a newer release after startup (the tray and the settings view
+/// can check again at any time).
 pub const CHECK_UPDATES: bool = true;
 /// Lets the app settle (and the first readings land) before the first check.
 pub const STARTUP_DELAY: Duration = Duration::from_secs(3);
-/// The releases page, opened by the tray's "Releases page".
+/// The releases page, opened by the tray's "Releases page" and the settings view.
 pub const RELEASES_URL: &str = "https://github.com/butageek/maxtokens/releases/latest";
 
 const LATEST_URL: &str = "https://api.github.com/repos/butageek/maxtokens/releases/latest";
@@ -402,6 +403,44 @@ pub fn status_line(state: &State) -> Option<String> {
     })
 }
 
+// ------------------------------------------------------------- UI view ----
+
+/// What the settings view shows about updates — [`State`] flattened for
+/// TypeScript: a `state` discriminator plus the strings the tray uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UpdateView {
+    /// `unknown`, `checking`, `up_to_date`, `available`, `failed`, `installing`,
+    /// `install_failed`.
+    pub state: &'static str,
+    /// The version one can install (or tried to), `v` stripped.
+    pub version: Option<String>,
+    pub current: &'static str,
+    /// The tray's status line, when there is something to say.
+    pub status: Option<String>,
+    /// Label of the install button (`None`: nothing to install) and whether
+    /// it can be clicked.
+    pub install: Option<(String, bool)>,
+}
+
+pub fn view(state: &State) -> UpdateView {
+    let key = match state {
+        State::Unknown => "unknown",
+        State::Checking => "checking",
+        State::UpToDate => "up_to_date",
+        State::Available(_) => "available",
+        State::Failed(_) => "failed",
+        State::Installing(_) => "installing",
+        State::InstallFailed(_) => "install_failed",
+    };
+    UpdateView {
+        state: key,
+        version: state.pending().map(str::to_string),
+        current: CURRENT,
+        status: status_line(state),
+        install: install_item(state),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -565,6 +604,50 @@ mod tests {
         );
         assert!(a.contains("restarts"), "{a}");
         assert!(s.contains("update.log") && s.contains("MaxTokens"), "{s}");
+    }
+
+    #[test]
+    fn the_settings_view_mirrors_the_tray() {
+        let v = view(&State::Unknown);
+        assert_eq!(
+            (v.state, v.version, v.install.clone()),
+            ("unknown", None, None)
+        );
+        assert!(v.status.is_none());
+        assert_eq!(v.current, CURRENT);
+
+        let v = view(&State::Available("0.2.0".into()));
+        assert_eq!(v.state, "available");
+        assert_eq!(v.version.as_deref(), Some("0.2.0"));
+        assert_eq!(v.install, Some(("Install update v0.2.0".into(), true)));
+        assert!(v.status.as_deref().unwrap().contains("available"));
+
+        let v = view(&State::Installing("0.2.0".into()));
+        assert_eq!(v.state, "installing");
+        assert_eq!(v.install, Some(("Installing v0.2.0…".into(), false)));
+
+        assert_eq!(view(&State::Checking).state, "checking");
+        assert_eq!(view(&State::UpToDate).state, "up_to_date");
+        assert_eq!(view(&State::Failed("x".into())).state, "failed");
+        assert!(view(&State::Failed("x".into()))
+            .status
+            .as_deref()
+            .unwrap()
+            .contains("x"));
+        assert_eq!(
+            view(&State::InstallFailed("0.2.0".into())).state,
+            "install_failed"
+        );
+        assert_eq!(
+            view(&State::InstallFailed("0.2.0".into())).install,
+            Some(("Install update v0.2.0".into(), true)),
+            "a failed install can be retried"
+        );
+        let json = serde_json::to_string(&view(&State::Available("0.2.0".into()))).unwrap();
+        assert!(
+            json.contains("\"state\":\"available\"") && json.contains("\"version\":\"0.2.0\""),
+            "{json}"
+        );
     }
 
     #[test]

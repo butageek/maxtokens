@@ -21,8 +21,12 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-usage-core.workspace = true
+# `keyring` feature: keys saved from the settings view go to the OS
+# credential store (Windows Credential Manager). Environment variables win.
+usage-core = { workspace = true, features = ["keyring"] }
 serde_json.workspace = true
+# Command payloads (`Snapshot`, `UpdateView`) and `#[tauri::command]` arguments.
+serde.workspace = true
 # Timestamps for update.log's header (already in the graph via usage-core).
 chrono.workspace = true
 # tray-icon: system tray; image-png: decode the embedded PNG tray icon.

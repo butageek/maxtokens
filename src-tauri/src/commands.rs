@@ -1,0 +1,269 @@
+//! The commands the window's page calls (`ui/src/ipc.ts` is the typed other
+//! end). Thin: each one reads or moves the [`Shell`] state; the work lives in
+//! [`host`] and [`update`], which have no Tauri types and are unit-tested.
+//!
+//! Blocking network calls never run on the UI thread: `test_key` is the only
+//! command that waits on the network, and it does so on a blocking-pool thread.
+//!
+//! Keys travel one way — into the OS credential store — and never come back:
+//! [`get_keys`] and [`set_key`] return a [`KeysView`] (flags, not values).
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
+use usage_core::keystore::{self, KeyInfo};
+use usage_core::model::{Provider, Usage};
+
+use crate::app::{push_readings, Shell};
+use crate::host::Host;
+use crate::update::{self, UpdateView};
+
+type Rtauri = tauri::Wry;
+
+/// What the page renders: every reading plus why nothing could be polled.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Snapshot {
+    pub usage: Vec<Usage>,
+    /// The tray's startup error (`host.startup_error`), if any.
+    pub startup_error: Option<String>,
+}
+
+pub fn snapshot(host: &Host) -> Snapshot {
+    Snapshot {
+        usage: host.readings(),
+        startup_error: host.startup_error.clone(),
+    }
+}
+
+#[tauri::command]
+pub fn get_usage(shell: State<'_, Shell>) -> Snapshot {
+    snapshot(&shell.host)
+}
+
+/// Tray's "Refresh now": poll every provider now. Returns the readings as
+/// they are (the fresh ones arrive through the `maxtokens:usage` event).
+#[tauri::command]
+pub fn refresh(app: AppHandle<Rtauri>, shell: State<'_, Shell>) -> Snapshot {
+    shell.host.refresh();
+    push_readings(&app, true);
+    snapshot(&shell.host)
+}
+
+/// What the settings view shows about keys: where saved ones live and, per
+/// provider, whether one is saved or comes from the environment — never a
+/// key.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeysView {
+    /// "Windows Credential Manager" — the store's own description.
+    pub store: &'static str,
+    pub keys: Vec<KeyInfo>,
+}
+
+fn keys_view(host: &Host) -> usage_core::Result<KeysView> {
+    Ok(KeysView {
+        store: host.keys().description(),
+        keys: keystore::infos(host.keys())?,
+    })
+}
+
+#[tauri::command]
+pub fn get_keys(shell: State<'_, Shell>) -> std::result::Result<KeysView, String> {
+    keys_view(&shell.host).map_err(err)
+}
+
+/// Saves the key for `provider` (trimming it) and starts polling with it.
+/// Refused while the provider's environment variable is set: it wins, so a
+/// saved key would never be used.
+#[tauri::command]
+pub fn set_key(
+    app: AppHandle<Rtauri>,
+    shell: State<'_, Shell>,
+    provider: String,
+    key: String,
+) -> std::result::Result<KeysView, String> {
+    let provider = parse_provider(&provider)?;
+    if usage_core::keys::from_env(provider).is_some() {
+        return Err(format!(
+            "{} is set in the environment and takes precedence — unset it to use a saved key",
+            usage_core::keys::key_var(provider)
+        ));
+    }
+    let key = keystore::validate(&key).map_err(err)?;
+    shell.host.keys().set(provider, &key).map_err(err)?;
+    shell.host.reconfigure().map_err(err)?;
+    push_readings(&app, true);
+    keys_view(&shell.host).map_err(err)
+}
+
+/// Removes the saved key for `provider` and stops polling it.
+#[tauri::command]
+pub fn remove_key(
+    app: AppHandle<Rtauri>,
+    shell: State<'_, Shell>,
+    provider: String,
+) -> std::result::Result<KeysView, String> {
+    let provider = parse_provider(&provider)?;
+    shell.host.keys().delete(provider).map_err(err)?;
+    shell.host.reconfigure().map_err(err)?;
+    push_readings(&app, true);
+    keys_view(&shell.host).map_err(err)
+}
+
+/// The settings view's "Test": one request with `key` (a blank `key` tests
+/// the saved one), nothing saved. The outcome is a reading — `windows` when
+/// the key works, `error` when the provider rejected it — so a bad key is an
+/// answer, not a failed command.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TestResult {
+    pub windows: Vec<usage_core::QuotaWindow>,
+    /// Short summary when the key works: "5-hour 78% left · Weekly 75%".
+    pub summary: Option<String>,
+    /// Why it did not, in the provider's words.
+    pub error: Option<String>,
+    pub plan: Option<String>,
+}
+
+#[tauri::command]
+pub async fn test_key(
+    shell: State<'_, Shell>,
+    provider: String,
+    key: String,
+) -> std::result::Result<TestResult, String> {
+    let provider = parse_provider(&provider)?;
+    let host = Arc::clone(&shell.host);
+    let usage = tauri::async_runtime::spawn_blocking(move || host.test_key(provider, &key))
+        .await
+        .map_err(|e| format!("the key test did not finish: {e}"))?
+        .map_err(err)?;
+    Ok(TestResult::from(usage))
+}
+
+impl From<Usage> for TestResult {
+    fn from(usage: Usage) -> TestResult {
+        TestResult {
+            summary: (!usage.windows.is_empty()).then(|| usage_core::summarize(&usage)),
+            error: usage.error.clone(),
+            plan: usage.plan.clone(),
+            windows: usage.windows,
+        }
+    }
+}
+
+/// The releases page in the default browser (the tray's "Releases page").
+#[tauri::command]
+pub fn open_releases_page(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    open_releases(&app)
+}
+
+pub fn open_releases(app: &AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    app.opener()
+        .open_url(update::RELEASES_URL, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// Tray's "Check for updates…": the answer arrives through the
+/// `maxtokens:update` event.
+#[tauri::command]
+pub fn check_for_updates(app: AppHandle<Rtauri>) {
+    update::check_in_background(&app.state::<Shell>().updates);
+}
+
+#[tauri::command]
+pub fn get_update_state(shell: State<'_, Shell>) -> UpdateView {
+    update::view(&shell.updates.state())
+}
+
+/// Tray's "Install update vX": runs the official installer, which stops and
+/// relaunches this process.
+#[tauri::command]
+pub fn install_update(app: AppHandle<Rtauri>) -> std::result::Result<(), String> {
+    update::install_in_background(&app.state::<Shell>().updates)
+}
+
+fn parse_provider(id: &str) -> std::result::Result<Provider, String> {
+    id.parse()
+        .map_err(|e: usage_core::model::UnknownProvider| e.to_string())
+}
+
+fn err(e: usage_core::Error) -> String {
+    e.to_string()
+}
+
+// The pure halves, on every host that can build the crate (CI's Windows job).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use usage_core::keystore::MemoryStore;
+    use usage_core::model::{QuotaWindow, Scope};
+    use usage_core::Error;
+
+    #[test]
+    fn providers_parse_or_name_the_alternatives() {
+        assert_eq!(parse_provider("zai").unwrap(), Provider::Zai);
+        assert_eq!(
+            parse_provider(" opencode-go ").unwrap(),
+            Provider::OpenCodeGo
+        );
+        let e = parse_provider("nope").unwrap_err();
+        assert!(
+            e.contains("unknown provider `nope`") && e.contains("opencode-go, zai"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn errors_are_sentences() {
+        assert_eq!(err(Error::Other("boom".into())), "boom");
+    }
+
+    #[test]
+    fn a_test_result_is_the_reading_flattened() {
+        let mut usage = Usage::empty(Provider::Zai, std::time::Duration::from_secs(60));
+        usage.windows = vec![QuotaWindow::new("five-hour", "5-hour", 22.0, Scope::Shared)];
+        usage.plan = Some("Pro".into());
+        usage.fetched_at = Some(Utc::now());
+        let t = TestResult::from(usage);
+        assert_eq!(t.summary.as_deref(), Some("5-hour 78% left"));
+        assert!(t.error.is_none());
+        assert_eq!(t.plan.as_deref(), Some("Pro"));
+        assert_eq!(t.windows.len(), 1);
+
+        let mut usage = Usage::empty(Provider::Zai, std::time::Duration::from_secs(60));
+        usage.error = Some("zai: the API key was rejected (HTTP 401)".into());
+        let t = TestResult::from(usage);
+        assert!(t.summary.is_none() && t.windows.is_empty());
+        assert!(t.error.as_deref().unwrap().contains("rejected"));
+    }
+
+    #[test]
+    fn a_snapshot_holds_every_reading_and_the_startup_error() {
+        let host = crate::host::Host::with_http(
+            Arc::new(Offline),
+            Arc::new(MemoryStore::with(&[(Provider::Zai, "k")])),
+        )
+        .unwrap();
+        host.wait_first_round(std::time::Duration::from_secs(5));
+        let snap = snapshot(&host);
+        assert_eq!(snap.usage.len(), 1);
+        assert!(snap.startup_error.is_none());
+        assert!(snap.usage[0].error.is_some());
+        let json = serde_json::to_string(&snap).unwrap();
+        assert!(
+            json.starts_with("{\"usage\":[{\"provider\":\"zai\""),
+            "{json}"
+        );
+    }
+
+    struct Offline;
+    impl usage_core::http::Http for Offline {
+        fn get(
+            &self,
+            _request: &usage_core::http::Request,
+        ) -> usage_core::Result<usage_core::http::Response> {
+            Err(Error::Other("offline".into()))
+        }
+    }
+}

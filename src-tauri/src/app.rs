@@ -1,54 +1,60 @@
 //! The Tauri shell (Windows first; the code is cross-platform): tray icon +
-//! menu, a real window (native title bar, resizable, position and size
+//! menu, one real window (native title bar, resizable, position and size
 //! remembered; closed to the tray), a thread that pushes new readings into
-//! the page, and the in-app updater's wiring (checks and installs run off the
-//! UI thread; the menu follows [`update::State`]).
+//! the page, the commands the page calls ([`commands`]), and the in-app
+//! updater's wiring (checks and installs run off the UI thread; the menu
+//! follows [`update::State`]).
 //!
-//! Rust → UI bridge: the page exposes `window.__MAXTOKENS__` (a `Usage[]`);
-//! after every change we assign it and dispatch `maxtokens:usage` on
-//! `window`. The UI falls back to demo data when nothing was injected, so it
-//! also runs under plain `vite dev`. No `@tauri-apps/api` needed.
+//! Rust → UI bridge: whenever the readings move we emit `maxtokens:usage`
+//! with a [`Snapshot`]; the page asks for the same on load (`get_usage`) and
+//! follows the updater through `maxtokens:update`. `ui/src/ipc.ts` is the
+//! typed other end.
 //!
-//! Later: autostart (`tauri-plugin-autostart`), positioning the panel next to
-//! the tray icon (`TrayIcon::rect`), notifications when a window hits its limit.
+//! Later: autostart (`tauri-plugin-autostart`), notifications when a window
+//! hits its limit.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tauri::menu::{MenuBuilder, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WindowEvent};
-use tauri_plugin_opener::OpenerExt;
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use usage_core::keystore::CredentialStore;
 use usage_core::model::Usage;
 
+use crate::commands::{self, Snapshot};
 use crate::host::{menu_lines, Host, UI_TICK};
 use crate::update::{self, State, Updater};
 
 const PANEL: &str = "panel";
+/// Event: the readings changed (payload: [`Snapshot`]).
+pub const USAGE_EVENT: &str = "maxtokens:usage";
+/// Event: the updater's state moved (payload: [`update::UpdateView`]).
+pub const UPDATE_EVENT: &str = "maxtokens:update";
 /// Embedded from `assets/` (see `tools/gen_icon.py`).
 const TRAY_ICON: &[u8] = include_bytes!("../../assets/tray.png");
-const FIRST_ROUND_TIMEOUT: Duration = Duration::from_secs(25);
 
-struct Shell {
-    host: Arc<Host>,
-    updates: Arc<Updater>,
-    tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
-    /// The readings last pushed to the page (`None` until the first push), so
+pub struct Shell {
+    pub host: Arc<Host>,
+    pub updates: Arc<Updater>,
+    pub tray: Mutex<Option<tauri::tray::TrayIcon<Rtauri>>>,
+    /// The readings last sent to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
-    /// reading is (it must replace the page's demo data).
-    pushed: Mutex<Option<Vec<Usage>>>,
+    /// reading is.
+    pushed: Mutex<Option<Snapshot>>,
 }
 
 type Rtauri = tauri::Wry;
 
 pub fn run() {
-    let host = Arc::new(Host::start());
+    // Keys saved from the settings view live in the OS credential store
+    // (Windows Credential Manager); environment variables still win.
+    let host = Arc::new(Host::start(Arc::new(CredentialStore)));
     let updates = Arc::new(Updater::default());
     #[cfg_attr(debug_assertions, allow(unused_mut))]
     let mut builder = tauri::Builder::default();
     // Release builds only (the installed app): a second launch reaches the
-    // running instance — Start menu → show the panel, `--quit` → quit, which
+    // running instance — Start menu → show the window, `--quit` → quit, which
     // is how tools/install.ps1 closes MaxTokens cleanly. Debug builds skip it
     // so a running installed MaxTokens never swallows `npm run app:dev`.
     #[cfg(not(debug_assertions))]
@@ -67,6 +73,18 @@ pub fn run() {
                 .with_state_flags(StateFlags::SIZE | StateFlags::POSITION)
                 .build(),
         )
+        .invoke_handler(tauri::generate_handler![
+            commands::get_usage,
+            commands::refresh,
+            commands::get_keys,
+            commands::set_key,
+            commands::remove_key,
+            commands::test_key,
+            commands::open_releases_page,
+            commands::check_for_updates,
+            commands::get_update_state,
+            commands::install_update,
+        ])
         .manage(Shell {
             host,
             updates,
@@ -103,7 +121,7 @@ pub fn run() {
                         }
                     }
                     "releases-page" => {
-                        if let Err(e) = app.opener().open_url(update::RELEASES_URL, None::<&str>) {
+                        if let Err(e) = commands::open_releases(app) {
                             eprintln!("maxtokens: cannot open the releases page: {e}");
                         }
                     }
@@ -124,8 +142,8 @@ pub fn run() {
             *app.state::<Shell>().tray.lock().unwrap() = Some(tray);
 
             // The window (tauri.conf.json: centered the first time, the
-            // window-state plugin restores it afterwards) opens on launch.
-
+            // window-state plugin restores it afterwards) opens on launch and
+            // asks for the readings itself; the loop below keeps them fresh.
             let handle = app.handle().clone();
             std::thread::Builder::new()
                 .name("maxtokens-ui".into())
@@ -145,8 +163,8 @@ pub fn run() {
         .on_window_event(|window, event| match event {
             // The close button hides the window to the tray: the app keeps
             // running (the tray icon and its menu stay), and Quit — only from
-            // the tray menu — is what ends it. See the window's note in
-            // AGENTS.md "Window rules".
+            // the tray menu — is what ends it. See the window's one-line note
+            // in AGENTS.md "Window rules".
             WindowEvent::CloseRequested { api, .. } if window.label() == PANEL => {
                 api.prevent_close();
                 let _ = window.hide();
@@ -241,19 +259,21 @@ fn refresh(app: &AppHandle<Rtauri>) {
     push_readings(app, true);
 }
 
-/// Watches the scheduler and the updater; pushes changed readings to the page
+/// Watches the scheduler and the updater; sends changed readings to the page
 /// and rebuilds the tray menu when either moved.
 fn ui_loop(app: AppHandle<Rtauri>, host: Arc<Host>, updates: Arc<Updater>) {
-    // Wait (briefly) for the first round so the first paint has real data.
-    host.wait_first_round(FIRST_ROUND_TIMEOUT);
-    // `None` forces one rebuild: the startup check may have landed while we
-    // waited, and with no provider keys the readings never change again.
-    let mut menu_revision = None;
+    // `None` forces one rebuild: the startup check may land while we run,
+    // and with no provider keys the readings never change.
+    let mut revision = None;
     loop {
         let changed = push_readings(&app, false);
-        let revision = updates.revision();
-        if changed || menu_revision != Some(revision) {
-            menu_revision = Some(revision);
+        let current = updates.revision();
+        let moved = revision != Some(current);
+        if moved {
+            revision = Some(current);
+            let _ = app.emit(UPDATE_EVENT, update::view(&updates.state()));
+        }
+        if changed || moved {
             rebuild_menu(&app, &host, &updates);
         }
         std::thread::sleep(UI_TICK);
@@ -282,26 +302,18 @@ fn rebuild_menu(app: &AppHandle<Rtauri>, host: &Host, updates: &Updater) {
 
 /// Sends the readings to the page unless they match the last push (or
 /// `force`). Returns whether anything was sent.
-fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> bool {
+pub(crate) fn push_readings(app: &AppHandle<Rtauri>, force: bool) -> bool {
     let shell = app.state::<Shell>();
-    let readings = shell.host.readings();
+    let snapshot = commands::snapshot(&shell.host);
     {
         let mut pushed = shell.pushed.lock().unwrap();
-        if !force && pushed.as_ref() == Some(&readings) {
+        if !force && pushed.as_ref() == Some(&snapshot) {
             return false;
         }
-        *pushed = Some(readings.clone());
+        *pushed = Some(snapshot.clone());
     }
-    if let Some(panel) = app.get_webview_window(PANEL) {
-        match serde_json::to_string(&readings) {
-            Ok(json) => {
-                let script = format!(
-                    "window.__MAXTOKENS__ = {json}; window.dispatchEvent(new Event('maxtokens:usage'));"
-                );
-                let _ = panel.eval(&script);
-            }
-            Err(e) => eprintln!("maxtokens: serializing readings failed: {e}"),
-        }
+    if let Err(e) = app.emit(USAGE_EVENT, snapshot) {
+        eprintln!("maxtokens: sending the readings to the window failed: {e}");
     }
     true
 }
