@@ -43,6 +43,11 @@ export interface AppActions {
   checkForUpdates(): Promise<void>
   installUpdate(): Promise<void>
   openReleasesPage(): Promise<void>
+  /** The flyout hooks (ipc.ts `Backend`): pointer/editing state, content
+   * height, Esc. No-ops outside the shell. */
+  panelHover(inside: boolean, editing: boolean): Promise<void>
+  setPanelHeight(height: number): Promise<void>
+  closePanel(): Promise<void>
 }
 
 export interface AppData {
@@ -118,6 +123,9 @@ export function useApp(): AppData {
     checkForUpdates: async () => b().checkForUpdates(),
     installUpdate: async () => b().installUpdate(),
     openReleasesPage: async () => b().openReleasesPage(),
+    panelHover: async (inside, editing) => b().panelHover(inside, editing),
+    setPanelHeight: async (height) => b().setPanelHeight(height),
+    closePanel: async () => b().closePanel(),
   }
 
   return { mode, now, view, setView, snapshot, keys, update, actions }

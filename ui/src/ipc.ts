@@ -79,6 +79,14 @@ export interface Backend {
   /** Calls `cb` whenever the readings change; resolves to the unlistener. */
   onUsage(cb: (snapshot: Snapshot) => void): Promise<UnlistenFn>
   onUpdate(cb: (view: UpdateView) => void): Promise<UnlistenFn>
+  /** The flyout's side of the shell (src-tauri `app.rs`): the page reports
+   * whether the pointer is over its content and whether a text field has
+   * focus (drives the leave-close rule). */
+  panelHover(inside: boolean, editing: boolean): Promise<void>
+  /** The page's content is `height` CSS px tall: the flyout is sized to fit. */
+  setPanelHeight(height: number): Promise<void>
+  /** Esc: close the flyout. */
+  closePanel(): Promise<void>
 }
 
 /** Event names (src-tauri `app.rs`). */
@@ -100,6 +108,9 @@ export const tauriBackend: Backend = {
   installUpdate: () => invoke<void>('install_update'),
   onUsage: (cb) => listen<Snapshot>(USAGE_EVENT, (event) => cb(event.payload)),
   onUpdate: (cb) => listen<UpdateView>(UPDATE_EVENT, (event) => cb(event.payload)),
+  panelHover: (inside, editing) => invoke<void>('panel_hover', { inside, editing }),
+  setPanelHeight: (height) => invoke<void>('set_panel_height', { height }),
+  closePanel: () => invoke<void>('close_panel'),
 }
 
 export { isTauri }

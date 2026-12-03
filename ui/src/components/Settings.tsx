@@ -1,42 +1,63 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { forwardRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { AppActions } from '../data/source'
 import type { KeyInfo, KeysView, UpdateView } from '../ipc'
-import { AlertIcon, CheckIcon, ExternalLinkIcon, EyeIcon, EyeOffIcon, TrashIcon } from './icons'
+import { AlertIcon, ArrowLeftIcon, CheckIcon, ExternalLinkIcon, EyeIcon, EyeOffIcon, TrashIcon } from './icons'
+import { IconButton } from './IconButton'
 
-/** The settings view: API keys per provider, then updates. */
-export function Settings({
-  keys,
-  update,
-  actions,
-}: {
+/** Settings as a slide-over inside the flyout: it covers the readings when
+ * `open` and slides out to the right otherwise. Always laid out, so its
+ * content height (`ref`, the padded column under the header — the flyout
+ * adds the header's 36 px, see data/flyout.ts) is known before it opens and
+ * the flyout grows for it. Same key paste / test / save flow as before. */
+export const Settings = forwardRef<HTMLDivElement, SettingsProps>(function Settings({ open, onBack, keys, update, actions }, ref) {
+  return (
+    <div
+      className={`absolute inset-0 z-10 flex flex-col bg-white transition-transform duration-200 ease-out dark:bg-slate-900 ${
+        open ? 'translate-x-0' : 'translate-x-full'
+      }`}
+      role="dialog"
+      aria-label="Settings"
+      aria-hidden={!open}
+      inert={!open}
+    >
+      <header className="flex h-9 shrink-0 items-center gap-1 pr-3 pl-1.5">
+        <IconButton label="Back" onPress={onBack}>
+          <ArrowLeftIcon />
+        </IconButton>
+        <h1 className="text-[13px] font-medium">Settings</h1>
+      </header>
+      <div className="flex-1 overflow-y-auto">
+        <div ref={ref} data-settings-content className="divide-y divide-slate-200/90 px-3 pb-3 dark:divide-slate-700/70">
+          <section aria-labelledby="keys-heading" className="pt-1.5 pb-1">
+            <h2 id="keys-heading" className="section-label mb-0.5">
+              API keys
+            </h2>
+            {keys.keys.map((info) => (
+              <KeyEditor key={info.provider} info={info} actions={actions} />
+            ))}
+            <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+              Saved keys are kept in the {keys.store}; environment variables ({keys.keys.map((k) => k.key_var).join(', ')}) take precedence
+              when set.
+            </p>
+          </section>
+          <section aria-labelledby="updates-heading" className="py-1.5">
+            <h2 id="updates-heading" className="section-label mb-1">
+              Updates
+            </h2>
+            <Updates update={update} actions={actions} />
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+})
+
+interface SettingsProps {
+  open: boolean
+  onBack: () => void
   keys: KeysView
   update: UpdateView | null
   actions: AppActions
-}) {
-  return (
-    <div className="flex flex-1 flex-col gap-6 overflow-y-auto p-4">
-      <section aria-labelledby="keys-heading">
-        <h2 id="keys-heading" className="section-title mb-2">
-          API keys
-        </h2>
-        <div className="flex flex-col gap-4">
-          {keys.keys.map((info) => (
-            <KeyEditor key={info.provider} info={info} actions={actions} />
-          ))}
-        </div>
-        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-          Saved keys are kept in the {keys.store}; environment variables (
-          {keys.keys.map((k) => k.key_var).join(', ')}) take precedence when set.
-        </p>
-      </section>
-      <section aria-labelledby="updates-heading">
-        <h2 id="updates-heading" className="section-title mb-2">
-          Updates
-        </h2>
-        <Updates update={update} actions={actions} />
-      </section>
-    </div>
-  )
 }
 
 type Busy = 'test' | 'save' | 'remove' | null
@@ -86,33 +107,33 @@ function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppActions }) {
     })
 
   return (
-    <div className="card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">{info.name}</h3>
+    <div className="py-1">
+      <div className="flex items-center gap-2">
+        <h3 className="text-[13px] font-medium">{info.name}</h3>
         {info.from_env ? (
-          <span className="badge" title={`${info.key_var} is set`}>
+          <span className="chip chip-env" title={`${info.key_var} is set`}>
             environment
           </span>
         ) : info.stored ? (
-          <span className="badge badge-ok">saved</span>
+          <span className="chip chip-ok">saved</span>
         ) : (
-          <span className="text-xs text-slate-500 dark:text-slate-400">not set</span>
+          <span className="text-[11px] text-slate-400 dark:text-slate-500">not set</span>
         )}
       </div>
-      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{info.hint}</p>
+      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">{info.hint}</p>
 
       {info.from_env ? (
-        <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
-          <code className="font-mono text-xs">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key saved
-          here.
+        <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <code className="font-mono text-[11px]">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key
+          saved here.
         </p>
       ) : (
         <form onSubmit={save}>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-1 flex items-center gap-1.5">
             <div className="relative flex-1">
               <input
                 type={show ? 'text' : 'password'}
-                className="input pr-10 font-mono"
+                className="input pr-8"
                 value={value}
                 onChange={(e) => setValue(e.target.value)}
                 placeholder={info.stored ? 'Saved — paste to replace' : 'Paste your API key'}
@@ -124,26 +145,26 @@ function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppActions }) {
               />
               <button
                 type="button"
-                className="absolute inset-y-0 right-0 flex w-10 items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                className="absolute inset-y-0 right-0 flex w-8 items-center justify-center text-slate-400 hover:text-slate-800 dark:text-slate-500 dark:hover:text-slate-100"
                 onClick={() => setShow(!show)}
                 aria-label={show ? 'Hide key' : 'Show key'}
                 title={show ? 'Hide key' : 'Show key'}
                 tabIndex={-1}
               >
-                {show ? <EyeOffIcon /> : <EyeIcon />}
+                {show ? <EyeOffIcon className="h-3.5 w-3.5" /> : <EyeIcon className="h-3.5 w-3.5" />}
               </button>
             </div>
             <button type="button" className="btn" onClick={test} disabled={!canTest}>
               {busy === 'test' ? 'Testing…' : 'Test'}
             </button>
           </div>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-1 flex items-center gap-1.5">
             <button type="submit" className="btn-primary" disabled={disabled || value.trim().length === 0}>
               {busy === 'save' ? 'Saving…' : info.stored ? 'Replace key' : 'Save'}
             </button>
             {info.stored && (
               <button type="button" className="btn" onClick={remove} disabled={disabled}>
-                <TrashIcon />
+                <TrashIcon className="h-3.5 w-3.5" />
                 {busy === 'remove' ? 'Removing…' : 'Remove'}
               </button>
             )}
@@ -154,11 +175,11 @@ function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppActions }) {
       {outcome && (
         <p
           role="status"
-          className={`mt-3 flex items-start gap-2 text-sm wrap-anywhere select-text ${
+          className={`mt-1.5 flex items-start gap-1.5 text-xs leading-snug wrap-anywhere select-text ${
             outcome.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'
           }`}
         >
-          {outcome.ok ? <CheckIcon className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertIcon className="mt-0.5 h-4 w-4 shrink-0" />}
+          {outcome.ok ? <CheckIcon className="mt-px h-3.5 w-3.5 shrink-0" /> : <AlertIcon className="mt-px h-3.5 w-3.5 shrink-0" />}
           <span>{outcome.text}</span>
         </p>
       )}
@@ -194,10 +215,10 @@ function Updates({ update, actions }: { update: UpdateView | null; actions: AppA
   }
 
   return (
-    <div className="card p-4">
-      <div className="text-sm font-semibold">Version {update?.current ?? '…'}</div>
+    <div>
+      <div className="text-[13px] font-medium">Version {update?.current ?? '…'}</div>
       <Status update={update} />
-      <div className="mt-3 flex flex-wrap items-center gap-2">
+      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         {update?.install && (
           <button type="button" className="btn-primary" onClick={install} disabled={working || !update.install[1]}>
             {busy === 'install' ? 'Starting…' : update.install[0]}
@@ -206,17 +227,13 @@ function Updates({ update, actions }: { update: UpdateView | null; actions: AppA
         <button type="button" className="btn" onClick={check} disabled={working}>
           {update?.state === 'checking' ? 'Checking…' : 'Check for updates'}
         </button>
-        <button
-          type="button"
-          className="inline-flex h-10 items-center gap-1 rounded-md px-2 text-xs text-slate-600 underline-offset-2 hover:underline dark:text-slate-400"
-          onClick={() => void actions.openReleasesPage()}
-        >
+        <button type="button" className="btn-link" onClick={() => void actions.openReleasesPage()}>
           Releases page
-          <ExternalLinkIcon className="h-3.5 w-3.5" />
+          <ExternalLinkIcon className="h-3 w-3" />
         </button>
       </div>
       {error && (
-        <p role="alert" className="mt-3 text-xs wrap-anywhere text-rose-700 select-text dark:text-rose-400">
+        <p role="alert" className="mt-1.5 text-[11px] wrap-anywhere text-rose-700 select-text dark:text-rose-400">
           {error}
         </p>
       )}
@@ -232,7 +249,9 @@ function Status({ update }: { update: UpdateView | null }) {
   else content = update.status ?? ''
   return (
     <p
-      className={`text-xs ${update?.state === 'available' ? 'text-emerald-700 dark:text-emerald-400' : update?.state === 'failed' || update?.state === 'install_failed' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-500 dark:text-slate-400'}`}
+      className={`text-[11px] leading-snug ${
+        update?.state === 'available' ? 'text-emerald-700 dark:text-emerald-400' : update?.state === 'failed' || update?.state === 'install_failed' ? 'text-rose-700 dark:text-rose-400' : 'text-slate-400 dark:text-slate-500'
+      }`}
     >
       {content}
     </p>
