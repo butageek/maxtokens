@@ -2,7 +2,7 @@
 
 > See your limits before you hit them.
 
-MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left and when it resets — the 5-hour, weekly and monthly windows, the shared allowance pools, and the pace you are burning through them — in one glance from its tray flyout or tooltip. The interface is Fluent 2: shadcn/ui-style components over Microsoft's design tokens, with Fluent icons.
+MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left (or used) and when it resets — the 5-hour, weekly, and monthly windows and shared allowance pools — in one glance from its tray flyout or tooltip. It supports **System**, **Light**, and **Dark** themes, **Detailed** and **Compact** flyout layouts, and a **Left / Used** percentage toggle.
 
 Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`) and OpenCode Go, with more adapters to follow.
 
@@ -12,11 +12,20 @@ Installable on Windows via the one-liner below once a release is tagged (`vX.Y.Z
 
 ## The flyout
 
-MaxTokens lives in the tray. Rest the pointer on the icon and a slim flyout opens just above it — one line per quota window (label, thin bar, % left, when it resets; the counters and the exact reset time rest in a tooltip), a provider per block with its status dot, plan and how fresh the reading is, a failed fetch as an inline message bar — and closes by itself once you move away; a left-click pins it until you dismiss it (Esc, a click outside, or the icon again). It never takes a taskbar slot, and a hover-open never steals focus from what you were doing: clicking inside the flyout focuses it. The bar along the top carries the wordmark, one status dot per provider, refresh, and the gear that opens the settings window; when a newer release exists a prompt at the foot offers **Install update**. The tray menu stays minimal (Open, Settings, updates, Releases page, Quit) and the tooltip carries the same numbers. Before any key is set the flyout opens once on launch with a one-click **Add API key**.
+MaxTokens lives in the tray. Hover over the tray icon and a borderless flyout opens just above it without stealing focus, closing automatically when you move away; left-click to pin it until you dismiss it (Esc, clicking outside, clicking the icon again, or right-clicking the icon). It never takes a taskbar slot, and clicking inside focuses it.
+
+- **Header controls:** Refresh, a **Left / Used** quota percentage toggle, a Settings button, and a **Detailed | Compact** layout switcher.
+- **Detailed view (default):** Hairline-separated provider sections showing the provider icon, plan, freshness, inline error message bars when a fetch fails, and full quota rows (label, reset countdown, rounded-pill progress bar, percentage, inline call counters when available, and a tooltip with both used/left percentages and exact reset time).
+- **Compact view:** One summary row per provider with the tightest window's reset countdown, mini bar, and percentage. Clicking a provider drills into a focused detail view with a back button and freshness subtitle.
+- **First run & updates:** When no key is configured, the flyout opens once on launch with **Add API key**. When a newer release is available, a docked prompt at the bottom offers **Install update**. The tray right-click menu stays minimal (Open, Settings, Check for updates, Install update when available, Releases page, Quit), and the tray tooltip carries the latest usage summary.
 
 ## Settings window
 
-The gear — or **Settings** in the tray menu — opens a small window of its own: the flyout is too narrow for a form, and it closes the moment it loses focus. **Providers** has a block per plan: where to get a key, paste it (with show / hide), **Test** (one request, nothing saved), **Save**, **Remove**; a provider whose environment variable is set says so, since the variable wins. **About** has the version, **Check for updates**, **Install update** and the releases page. It is an ordinary window — resizable, scrollbars when it needs them, remembering where you put it — and it opens on the API keys. Dark or light follows Windows, flyout and window alike.
+The gear button — or **Settings** in the tray menu — opens a resizable window with a navigation sidebar (**Providers**, **Appearance**, **About**) that remembers its size and position:
+
+- **Providers:** Manage keys per plan (show/hide input, **Test** with one request without saving, **Save**, **Remove**). Saved keys are stored in Windows Credential Manager (service `maxtokens`), and providers configured via environment variables are marked accordingly.
+- **Appearance:** Choose **System**, **Light**, or **Dark** theme with live preview swatches (applied immediately to both the flyout and the Settings window, including the native Windows title bar), and set the default **Flyout layout** (**Detailed** / **Compact**) and **Quota percentage** (**Left** / **Used**). All display preferences persist and sync live between Settings and the flyout.
+- **About:** Current version, **Check for updates**, **Install update**, and a link to GitHub Releases.
 
 ## Install (Windows, no admin)
 
@@ -52,7 +61,7 @@ Then add your API keys — in the app: open the flyout (hover or left-click the 
 
 - Rust core with one provider adapter per service, each parser tested from saved JSON fixtures — the part that rots when providers change their APIs is the part that is cheapest to test.
 - Tauri 2 shell: tray + a flyout anchored to the icon (hover to peek, click to pin; `src-tauri/src/flyout.rs` holds the rules and the placement maths, unit-tested), and a settings window created on first use (see [AGENTS.md](AGENTS.md)); notifications and autostart are planned, not built. Updates: a `releases/latest` check and the official installer as the upgrader, from the tray menu, the flyout's prompt or Settings → About.
-- Vite + React + TypeScript + Tailwind v4 UI, built from shadcn/ui's components (copied in, on Radix primitives) styled with a Fluent 2 token set and Microsoft's Fluent icons — `ui/src/components/ui` is the library, `ui/src/index.css` the tokens; one bundle serves the flyout (`/`) and the settings page (`/?view=settings`). It talks to Rust through typed commands (`ui/src/ipc.ts`): `get_usage` on load, then `maxtokens:usage` / `maxtokens:update` events.
+- Vite + React + TypeScript + Tailwind v4 UI built from shadcn/ui copy-in components on Radix primitives, Microsoft Fluent headless SVG icons, and flat paper Light / matte Dark design tokens (`ui/src/index.css`). One bundle serves the flyout (`/`) and the settings window (`/?view=settings`), sharing theme and display preferences (`Detailed`/`Compact`, `Left`/`Used`) live via `localStorage`. It communicates with Rust through typed commands (`ui/src/ipc.ts`) and `maxtokens:usage`, `maxtokens:update`, and `maxtokens:panel-visible` events.
 - A CLI (`maxtokens-cli --json` / `--watch`) exposes the same data for terminals and automations.
 
 ## From source
