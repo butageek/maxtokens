@@ -49,7 +49,7 @@ pub const LEAVE_CLOSE: Duration = Duration::from_millis(400);
 /// cursor is gone.
 pub const POLL: Duration = Duration::from_millis(150);
 /// Panel width, logical (CSS) px — the page lays out for exactly this.
-pub const WIDTH: f64 = 340.0;
+pub const WIDTH: f64 = 356.0;
 /// Height bounds, logical px: never less than a header and one line, never
 /// more than the work area less [`MARGIN`] top and bottom.
 pub const MIN_HEIGHT: f64 = 96.0;

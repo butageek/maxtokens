@@ -221,6 +221,13 @@ pub fn settings_ready(window: tauri::WebviewWindow<Rtauri>) {
     crate::app::settings_ready(&window);
 }
 
+/// Syncs the user's chosen theme (`"system"`, `"light"`, `"dark"`) to the
+/// native settings window chrome (title bar).
+#[tauri::command]
+pub fn set_theme(app: AppHandle<Rtauri>, theme: String) {
+    crate::app::set_theme(&app, &theme);
+}
+
 // ------------------------------------------------------------ the flyout ---
 // The page knows what the shell cannot always see inside WebView2: whether a
 // text field has focus, when the WebView2 document blurs, and how tall its

@@ -1,17 +1,15 @@
-// One provider's key, a block inside the Providers card: where to get one,
-// paste / show / hide, Test (one request, nothing saved), Save, Remove.
-// Disabled — with a notice — while the provider's environment variable is
-// set, since it wins.
+// One provider's elevated settings card (Design 1): name, right-aligned status
+// badge, masked key input with show/hide toggle, Test / Save / Remove action
+// bar, and inline test/save outcome banner.
 
 import { useState, type FormEvent } from 'react'
 
 import { Hint } from '@/components/fluent/hint'
 import { MessageBar } from '@/components/fluent/message-bar'
-import { Delete16Regular, Eye16Regular, EyeOff16Regular } from '@/components/fluent/icons'
+import { Delete16Regular, Eye16Regular, EyeOff16Regular, Info16Regular } from '@/components/fluent/icons'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import type { AppActions } from '@/data/source'
 import type { KeyInfo } from '@/ipc'
@@ -61,71 +59,72 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
     })
 
   return (
-    <section className="px-4 pt-3 pb-3.5" aria-label={info.name}>
-      <div className="flex h-5 items-center gap-2">
-        <h3 className="truncate text-sm font-semibold">{info.name}</h3>
+    <section
+      className="rounded-lg border border-stroke bg-surface-card p-4 shadow-card"
+      aria-label={info.name}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="truncate text-base font-semibold text-text-primary">{info.name}</h2>
+          <p className="mt-0.5 text-xs text-text-secondary">{info.hint}</p>
+        </div>
         {info.from_env ? (
           <Hint text={`${info.key_var} is set`}>
-            <Badge variant="tint">environment</Badge>
+            <Badge variant="tint">Environment</Badge>
           </Hint>
         ) : info.stored ? (
-          <Badge variant="success">saved</Badge>
+          <Badge variant="success">Saved</Badge>
         ) : (
-          <Badge variant="subtle">not set</Badge>
+          <Badge variant="subtle">Not set</Badge>
         )}
       </div>
-      <p className="mt-1 text-xs text-text-secondary">{info.hint}</p>
 
       {info.from_env ? (
-        <MessageBar intent="accent" className="mt-2.5">
-          <code className="font-mono">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key saved here.
+        <MessageBar intent="accent" icon={<Info16Regular className="mt-px size-4 text-primary" />} className="mt-3">
+          <code className="font-mono font-medium">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key saved here.
         </MessageBar>
       ) : (
-        <form onSubmit={save}>
-          <div className="mt-2.5 flex items-center gap-2">
-            <Label htmlFor={`key-${info.provider}`} className="w-13 shrink-0">
-              API key
-            </Label>
-            <div className="relative min-w-0 flex-1">
-              <Input
-                id={`key-${info.provider}`}
-                type={show ? 'text' : 'password'}
-                className="pr-7 font-mono"
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-                placeholder={info.stored ? 'Saved — paste a key to replace it' : 'Paste your API key'}
-                autoComplete="off"
-                autoCapitalize="off"
-                spellCheck={false}
-                disabled={disabled}
-              />
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="transparent"
-                    size="icon-sm"
-                    className="absolute top-1 right-1"
-                    onClick={() => setShow(!show)}
-                    aria-label={show ? 'Hide key' : 'Show key'}
-                    aria-pressed={show}
-                    tabIndex={-1}
-                  >
-                    {show ? <EyeOff16Regular /> : <Eye16Regular />}
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="top">{show ? 'Hide key' : 'Show key'}</TooltipContent>
-              </Tooltip>
-            </div>
+        <form onSubmit={save} className="mt-3 flex flex-col gap-2.5">
+          <div className="relative">
+            <Input
+              id={`key-${info.provider}`}
+              aria-label={`${info.name} API key`}
+              type={show ? 'text' : 'password'}
+              className="pr-8 font-mono"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={info.stored ? 'Saved — paste a key to replace it' : 'Paste your API key'}
+              autoComplete="off"
+              autoCapitalize="off"
+              spellCheck={false}
+              disabled={disabled}
+            />
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="transparent"
+                  size="icon-sm"
+                  className="absolute top-1 right-1"
+                  onClick={() => setShow(!show)}
+                  aria-label={show ? 'Hide key' : 'Show key'}
+                  aria-pressed={show}
+                  tabIndex={-1}
+                >
+                  {show ? <EyeOff16Regular /> : <Eye16Regular />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="top">{show ? 'Hide key' : 'Show key'}</TooltipContent>
+            </Tooltip>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
             <Button onClick={test} disabled={!canTest}>
               {busy === 'test' ? 'Testing…' : 'Test'}
             </Button>
-          </div>
-          <div className="mt-1.5 flex items-center gap-1.5 pl-[60px]">
             <Button variant="primary" type="submit" disabled={disabled || value.trim().length === 0}>
               {busy === 'save' ? 'Saving…' : info.stored ? 'Replace key' : 'Save'}
             </Button>
             {info.stored && (
-              <Button onClick={remove} disabled={disabled}>
+              <Button onClick={remove} disabled={disabled} className="ml-auto">
                 <Delete16Regular />
                 {busy === 'remove' ? 'Removing…' : 'Remove'}
               </Button>
@@ -135,7 +134,7 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
       )}
 
       {outcome && (
-        <MessageBar intent={outcome.ok ? 'success' : 'danger'} className="mt-2.5">
+        <MessageBar intent={outcome.ok ? 'success' : 'danger'} className="mt-3">
           {outcome.text}
         </MessageBar>
       )}

@@ -1,174 +1,184 @@
 @import "tailwindcss";
 
 /* ------------------------------------------------------------------ tokens --
- * Fluent 2, Microsoft's design system — the reference is Windows 11 itself.
- * The values are the Fluent UI "web" theme (`@fluentui/tokens`,
- * webLightTheme / webDarkTheme, MIT): neutral greys, the brand blue and the
- * success / warning / danger status colours, each with its foreground,
- * background and border step. They are named the way shadcn/ui expects
- * (`--background`, `--primary`, `--border`, `--radius`, …) so its components
- * pick them up, plus the Fluent names the components here use directly.
- *
- * Dark follows the system: WebView2's `prefers-color-scheme` tracks the
- * Windows app theme, and tao darkens the window title bars the same way. */
+ * Fluent 2 (Windows 11 Mica), Light + Dark themes.
+ * `initTheme()` sets `data-resolved-theme="light" | "dark"` on `<html>` before
+ * React mounts (`src/data/theme.ts`), following Windows by default (`system`)
+ * and supporting explicit Light/Dark overrides synced across both windows. */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  /* Surfaces: the app background, a card one step off it, a muted one further. */
-  --background: #ffffff; /* NeutralBackground1 */
-  --foreground: #242424; /* NeutralForeground1 */
-  --card: #fafafa; /* NeutralCardBackground */
-  --card-foreground: #242424;
+  /* Surfaces: Windows 11 Mica shell (`--shell`) + crisp elevated cards. */
+  --shell: #f3f3f3;
+  --background: #f3f3f3;
+  --foreground: #1b1b1b;
+  --card: #ffffff;
+  --card-foreground: #1b1b1b;
   --popover: #ffffff;
-  --popover-foreground: #242424;
+  --popover-foreground: #1b1b1b;
   --surface: #ffffff;
-  --surface-disabled: #f0f0f0; /* NeutralBackgroundDisabled */
-  --surface-card: #fafafa;
-  --surface-muted: #f5f5f5; /* NeutralBackground3 */
-  --subtle-hover: #f5f5f5; /* SubtleBackgroundHover */
-  --subtle-pressed: #e0e0e0; /* SubtleBackgroundPressed */
+  --surface-disabled: #f0f0f0;
+  --surface-card: #ffffff;
+  --surface-muted: #f6f6f6;
+  --subtle-hover: rgba(0, 0, 0, 0.045);
+  --subtle-pressed: rgba(0, 0, 0, 0.075);
 
-  /* Text: primary, secondary, tertiary; disabled. */
-  --text-primary: #242424; /* NeutralForeground1 */
-  --text-secondary: #424242; /* NeutralForeground2 */
-  --text-tertiary: #616161; /* NeutralForeground3 */
-  --text-disabled: #bdbdbd; /* NeutralForegroundDisabled */
-  --muted: #f5f5f5;
+  /* Text: primary, secondary, tertiary, disabled. */
+  --text-primary: #1b1b1b;
+  --text-secondary: #525252;
+  --text-tertiary: #6e6e6e;
+  --text-disabled: #a6a6a6;
+  --muted: #ececec;
   --muted-foreground: #616161;
 
-  /* Brand (the accent): Windows blue, its tint, links. */
-  --primary: #0f6cbd; /* BrandBackground */
+  /* Brand (Windows 11 Fluent blue). */
+  --primary: #0f6cbd;
   --primary-hover: #115ea3;
-  --primary-pressed: #0f548c;
-  --primary-foreground: #ffffff; /* NeutralForegroundOnBrand */
+  --primary-pressed: #0c4b85;
+  --primary-foreground: #ffffff;
   --secondary: #f5f5f5;
-  --secondary-foreground: #242424;
-  --accent: #f5f5f5;
-  --accent-foreground: #242424;
-  --brand-tint: #ebf3fc; /* BrandBackground2 */
+  --secondary-foreground: #1b1b1b;
+  --accent: #f0f4f8;
+  --accent-foreground: #1b1b1b;
+  --brand-tint: #ebf3fc;
   --brand-tint-hover: #cfe4fa;
-  --link: #115ea3; /* BrandForegroundLink */
-  --link-hover: #0f548c;
+  --link: #0f6cbd;
+  --link-hover: #0c4b85;
 
-  /* Strokes: hairlines (1 px) and control outlines. */
-  --border: #e0e0e0; /* NeutralStroke2 — the hairline between sections */
-  --input: #d1d1d1; /* NeutralStroke1 — a control's outline */
-  --stroke: #e0e0e0;
-  --stroke-strong: #d1d1d1;
-  --stroke-accessible: #616161; /* NeutralStrokeAccessible */
-  --stroke-faint: #f0f0f0; /* NeutralStroke3 */
-  --stroke-disabled: #e0e0e0;
-  --ring: #0f6cbd; /* BrandStroke1 — the focus underline of a field */
-  --focus-inner: #000000; /* StrokeFocus2 — the 2 px focus stroke */
-  --focus-outer: #ffffff; /* StrokeFocus1 — the 1 px halo outside it */
+  /* Strokes: 1 px hairlines and control outlines. */
+  --border: rgba(0, 0, 0, 0.08);
+  --input: rgba(0, 0, 0, 0.14);
+  --stroke: rgba(0, 0, 0, 0.085);
+  --stroke-strong: rgba(0, 0, 0, 0.15);
+  --stroke-accessible: #616161;
+  --stroke-faint: rgba(0, 0, 0, 0.05);
+  --stroke-disabled: rgba(0, 0, 0, 0.08);
+  --ring: #0f6cbd;
+  --focus-inner: #000000;
+  --focus-outer: #ffffff;
 
-  /* Status: success, caution, danger (Fluent's success / warning / danger). */
-  --success: #107c10; /* StatusSuccessBackground3 — dots, bars */
-  --success-fg: #0e700e; /* StatusSuccessForeground1 */
-  --success-bg: #f1faf1; /* StatusSuccessBackground1 */
-  --success-border: #9fd89f; /* StatusSuccessBorder1 */
-  --caution: #f7630c;
-  --caution-fg: #bc4b09;
-  --caution-bg: #fff9f5;
-  --caution-border: #fdcfb4;
+  /* Status: success, caution, danger. */
+  --success: #107c10;
+  --success-fg: #0e700e;
+  --success-bg: #eef8ee;
+  --success-border: #a7d9a7;
+  --caution: #e05a0c;
+  --caution-fg: #a84207;
+  --caution-bg: #fff5ee;
+  --caution-border: #f8c7a3;
   --danger: #c50f1f;
   --danger-fg: #b10e1c;
-  --danger-bg: #fdf3f4;
-  --danger-border: #eeacb2;
+  --danger-bg: #fdeff0;
+  --danger-border: #eba9af;
   --destructive: #c50f1f;
   --destructive-foreground: #ffffff;
 
   /* Progress tracks and the idle presence dot. */
-  --track: #e6e6e6; /* NeutralBackground6 */
-  --dot-neutral: #707070; /* NeutralForeground4 */
+  --track: #e3e6eb;
+  --dot-neutral: #787878;
 
-  /* Radius: 8 px surfaces (the flyout, tooltips, cards), 6 px controls. */
-  --radius-surface: 8px;
+  /* Radius: 12 px flyout shell, 8 px cards/tooltips, 6 px controls. */
+  --radius-surface: 10px;
   --radius-control: 6px;
   --radius-small: 4px;
 
-  /* Elevation — Fluent's shadow-8 / 16 / 28: an ambient blur plus a key
-   * offset, layered. (The flyout's own shadow is the DWM's, from
-   * `shadow: true` in tauri.conf.json; these are for what floats above it.) */
-  --shadow-ambient: rgba(0, 0, 0, 0.12);
-  --shadow-key: rgba(0, 0, 0, 0.14);
+  /* Elevation. */
+  --shadow-ambient: rgba(0, 0, 0, 0.10);
+  --shadow-key: rgba(0, 0, 0, 0.12);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   --elevation-8: 0 0 2px var(--shadow-ambient), 0 4px 8px var(--shadow-key);
   --elevation-16: 0 0 2px var(--shadow-ambient), 0 8px 16px var(--shadow-key);
   --elevation-28: 0 0 8px var(--shadow-ambient), 0 14px 28px var(--shadow-key);
 }
 
+:root[data-resolved-theme="dark"] {
+  color-scheme: dark;
+
+  --shell: #202020;
+  --background: #202020;
+  --foreground: #f5f5f5;
+  --card: #2b2b2b;
+  --card-foreground: #f5f5f5;
+  --popover: #323232;
+  --popover-foreground: #f5f5f5;
+  --surface: #2d2d2d;
+  --surface-disabled: #1b1b1b;
+  --surface-card: #2b2b2b;
+  --surface-muted: #333333;
+  --subtle-hover: rgba(255, 255, 255, 0.06);
+  --subtle-pressed: rgba(255, 255, 255, 0.09);
+
+  --text-primary: #f5f5f5;
+  --text-secondary: #cfcfcf;
+  --text-tertiary: #9e9e9e;
+  --text-disabled: #666666;
+  --muted: #333333;
+  --muted-foreground: #a3a3a3;
+
+  --primary: #3b9ef5;
+  --primary-hover: #53acf8;
+  --primary-pressed: #2788df;
+  --primary-foreground: #09131d;
+  --secondary: #323232;
+  --secondary-foreground: #f5f5f5;
+  --accent: #333333;
+  --accent-foreground: #f5f5f5;
+  --brand-tint: rgba(59, 158, 245, 0.14);
+  --brand-tint-hover: rgba(59, 158, 245, 0.28);
+  --link: #5ab0ff;
+  --link-hover: #7ec4ff;
+
+  --border: rgba(255, 255, 255, 0.085);
+  --input: rgba(255, 255, 255, 0.14);
+  --stroke: rgba(255, 255, 255, 0.085);
+  --stroke-strong: rgba(255, 255, 255, 0.15);
+  --stroke-accessible: #a3a3a3;
+  --stroke-faint: rgba(255, 255, 255, 0.05);
+  --stroke-disabled: rgba(255, 255, 255, 0.08);
+  --ring: #5ab0ff;
+  --focus-inner: #ffffff;
+  --focus-outer: #000000;
+
+  --success: #54b054;
+  --success-fg: #6ccb5f;
+  --success-bg: rgba(108, 203, 95, 0.14);
+  --success-border: rgba(108, 203, 95, 0.30);
+  --caution: #f78930;
+  --caution-fg: #fbb16c;
+  --caution-bg: rgba(247, 137, 48, 0.14);
+  --caution-border: rgba(247, 137, 48, 0.32);
+  --danger: #e8535f;
+  --danger-fg: #ff8c95;
+  --danger-bg: rgba(232, 83, 95, 0.15);
+  --danger-border: rgba(232, 83, 95, 0.35);
+
+  --track: #3b3b3b;
+  --dot-neutral: #9a9a9a;
+
+  --shadow-ambient: rgba(0, 0, 0, 0.28);
+  --shadow-key: rgba(0, 0, 0, 0.34);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+/* Pre-JS fallback before `initTheme()` runs on initial document load. */
 @media (prefers-color-scheme: dark) {
-  :root {
-    --background: #292929;
-    --foreground: #ffffff;
-    --card: #333333;
-    --card-foreground: #ffffff;
-    --popover: #383838; /* NeutralBackground1Hover: a step above the surface */
-    --popover-foreground: #ffffff;
-    --surface: #292929;
-    --surface-disabled: #141414;
-    --surface-card: #333333;
-    --surface-muted: #383838;
-    --subtle-hover: #383838;
-    --subtle-pressed: #2e2e2e;
-
-    --text-primary: #ffffff;
-    --text-secondary: #d6d6d6;
-    --text-tertiary: #adadad;
-    --text-disabled: #5c5c5c;
-    --muted: #383838;
-    --muted-foreground: #adadad;
-
-    --primary: #115ea3;
-    --primary-hover: #0f6cbd;
-    --primary-pressed: #0c3b5e;
-    --primary-foreground: #ffffff;
-    --secondary: #333333;
-    --secondary-foreground: #ffffff;
-    --accent: #383838;
-    --accent-foreground: #ffffff;
-    --brand-tint: #082338;
-    --brand-tint-hover: #0c3b5e;
-    --link: #479ef5;
-    --link-hover: #62abf5;
-
-    --border: #525252;
-    --input: #666666;
-    --stroke: #525252;
-    --stroke-strong: #666666;
-    --stroke-accessible: #adadad;
-    --stroke-faint: #3d3d3d;
-    --stroke-disabled: #424242;
-    --ring: #479ef5;
-    --focus-inner: #ffffff;
-    --focus-outer: #000000;
-
-    --success-fg: #54b054;
-    --success-bg: #052505;
-    --success-border: #107c10;
-    --caution-fg: #faa06b;
-    --caution-bg: #4a1e04;
-    --caution-border: #f7630c;
-    --danger-fg: #dc626d;
-    --danger-bg: #3b0509;
-    --danger-border: #c50f1f;
-
-    --track: #333333;
-    --dot-neutral: #999999;
-
-    --shadow-ambient: rgba(0, 0, 0, 0.24);
-    --shadow-key: rgba(0, 0, 0, 0.28);
+  :root:not([data-resolved-theme="light"]) {
+    color-scheme: dark;
+    --shell: #202020;
+    --background: #202020;
+    --surface: #2d2d2d;
+    --surface-card: #2b2b2b;
+    --text-primary: #f5f5f5;
   }
 }
 
-/* Tailwind's view of the tokens: `bg-surface`, `text-text-secondary`,
- * `border-stroke`, `rounded-md`, `shadow-16`, … */
 @theme inline {
   --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Segoe UI Web (West European)", system-ui,
     -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "SFMono-Regular", Menlo, monospace;
 
+  --color-shell: var(--shell);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -230,26 +240,25 @@
   --radius-lg: var(--radius-surface);
   --radius-xl: 12px;
 
+  --shadow-card: var(--card-shadow);
   --shadow-8: var(--elevation-8);
   --shadow-16: var(--elevation-16);
   --shadow-28: var(--elevation-28);
 }
 
-/* The type ramp, compact: 12 px captions, a 13 px base (Fluent's body2),
- * 14–16 px body and titles. 13 px base text, 12 px secondary, 16 px section
- * titles — the line heights are Fluent's. Motion is Fluent's too: short
- * decelerating entrances, accelerating exits. */
 @theme {
   --text-xs: 0.75rem;
   --text-xs--line-height: 1rem;
   --text-sm: 0.8125rem;
-  --text-sm--line-height: 1rem;
+  --text-sm--line-height: 1.125rem;
   --text-base: 0.875rem;
   --text-base--line-height: 1.25rem;
   --text-lg: 1rem;
   --text-lg--line-height: 1.375rem;
   --text-xl: 1.25rem;
   --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
 
   --animate-fade-in: fade-in 150ms cubic-bezier(0, 0, 0, 1);
   --animate-fade-out: fade-out 100ms cubic-bezier(1, 0, 1, 1);
@@ -272,14 +281,6 @@
   }
 }
 
-/* One Vite app, two windows (src/data/routes.ts): the tray flyout
- * (`data-view="flyout"`) and the settings window (`data-view="settings"`).
- * The flyout's window is transparent and undecorated — the rounded `.flyout`
- * surface is all the user sees, and its height is whatever the page measures
- * (data/flyout.ts), so a scrollbar there is a sizing bug, not a feature: none
- * are drawn, the views still scroll by wheel when a work area clips them.
- * The settings window is an ordinary window: it paints its own background
- * (the webview would otherwise stay white in dark mode) and scrolls normally. */
 @layer base {
   html,
   body,
@@ -305,12 +306,13 @@
   }
 
   :root[data-view="settings"] {
-    background: var(--background);
-    overflow: auto;
+    background: var(--shell);
+    overflow: hidden;
   }
 
   :root[data-view="settings"] body {
-    overflow: visible;
+    background: var(--shell);
+    overflow: hidden;
   }
 
   :root[data-view="flyout"] * {
@@ -323,14 +325,11 @@
     height: 0;
   }
 
-  /* Settings scrollbars, Fluent-ish: thin, a grey thumb on the surface. */
   :root[data-view="settings"] * {
     scrollbar-width: thin;
     scrollbar-color: var(--stroke-accessible) transparent;
   }
 
-  /* Fluent's focus stroke: 2 px (black on light, white on dark) with a 1 px
-   * halo of the opposite colour outside it, so it reads on any surface. */
   :where(button, input, a, [tabindex]):focus-visible {
     outline: 2px solid var(--focus-inner);
     outline-offset: 1px;
@@ -343,11 +342,10 @@
 }
 
 @layer components {
-  /* The flyout surface: the window's whole client area, rounded 8 px, with
-   * a hairline so it reads against any desktop. */
+  /* The flyout surface: Windows 11 Quick Settings Mica card, rounded 12 px,
+   * with a crisp 1 px border so it reads cleanly against any desktop. */
   .flyout {
-    @apply relative flex h-full flex-col overflow-hidden border bg-surface text-text-primary select-none;
-    border-color: var(--stroke);
-    border-radius: var(--radius-surface);
+    @apply relative flex h-full flex-col overflow-hidden rounded-xl border bg-shell text-text-primary select-none;
+    border-color: var(--stroke-strong);
   }
 }

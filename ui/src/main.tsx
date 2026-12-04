@@ -10,10 +10,12 @@ import { TooltipProvider } from './components/ui/tooltip'
 // The Fluent icons' base rules (headless entry, see components/fluent/icons.ts).
 import '@fluentui/react-icons/headless/styles.css'
 import { routeOf } from './data/routes'
+import { initTheme } from './data/theme'
 import './index.css'
 
 const route = routeOf(location.search)
 document.documentElement.dataset.view = route
+initTheme()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

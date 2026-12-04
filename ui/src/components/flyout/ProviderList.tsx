@@ -1,8 +1,7 @@
-// The providers, one block each with a hairline between: a header row (the
-// status dot, the name, the plan as a tag, how fresh the reading is), the
-// latest error as an inline message bar when the fetch failed, then one line
-// per quota window — label, a thin bar of what is left, the percentage, when
-// it resets; the counters and the exact reset time rest in the row's tooltip.
+// Elevated Windows 11 Mica provider cards: each provider sits in its own
+// card with a presence dot, name, optional plan pill, freshness, inline error
+// bar when a fetch failed, and Design 1's stacked quota rows (label + bold %
+// above a 6 px rounded-pill bar + reset countdown).
 
 import { Hint } from '@/components/fluent/hint'
 import { MessageBar } from '@/components/fluent/message-bar'
@@ -14,14 +13,12 @@ import { cn } from '@/lib/utils'
 import type { QuotaWindow, Usage } from '@/types'
 import { PresenceDot } from './PresenceDot'
 
-/** The bar fill by tone: plenty left is the brand colour, low is caution, nearly out is danger. */
 const FILL = {
   ok: 'bg-primary',
   warn: 'bg-caution',
   danger: 'bg-danger',
 } as const
 
-/** The percentage's colour: primary when plenty is left, else the tone's text colour. */
 const PERCENT = {
   ok: 'text-text-primary',
   warn: 'text-caution-fg',
@@ -30,36 +27,39 @@ const PERCENT = {
 
 export function ProviderList({ usage, now }: { usage: Usage[]; now: number }) {
   return (
-    <section className="divide-y divide-stroke" aria-label="Usage">
+    <section className="flex flex-col gap-2.5 px-3 pt-1 pb-3" aria-label="Usage">
       {usage.map((u) => (
-        <Provider key={u.provider} usage={u} now={now} />
+        <ProviderCard key={u.provider} usage={u} now={now} />
       ))}
     </section>
   )
 }
 
-function Provider({ usage, now }: { usage: Usage; now: number }) {
+function ProviderCard({ usage, now }: { usage: Usage; now: number }) {
   const stale = isStale(usage, now)
   const status = dotStatus(usage, now)
   return (
-    <section className="px-3 pt-2 pb-2.5" aria-label={usage.name}>
-      <header className="flex h-6 items-center gap-2">
+    <section
+      className="rounded-lg border border-stroke bg-surface-card px-3.5 py-3 shadow-card"
+      aria-label={usage.name}
+    >
+      <header className="flex items-center gap-2">
         <PresenceDot usage={usage} now={now} />
-        <h2 className="truncate text-sm font-semibold">{usage.name}</h2>
-        {usage.plan && <Badge variant="outline">{usage.plan}</Badge>}
+        <h2 className="truncate text-sm font-semibold text-text-primary">{usage.name}</h2>
+        {usage.plan && <Badge variant="subtle">{usage.plan}</Badge>}
         <Freshness stale={stale} ago={fetchedAgo(usage.fetched_at, now)} error={!!usage.error} waiting={status === 'waiting'} />
       </header>
       {usage.error && (
         <Hint text={usage.error} side="bottom">
-          <MessageBar intent="danger" className="mt-1.5">
+          <MessageBar intent="danger" className="mt-2">
             {shortError(usage.error)}
           </MessageBar>
         </Hint>
       )}
       {usage.windows.length === 0 ? (
-        <p className="pt-0.5 text-xs text-text-secondary">{usage.error ? 'No reading yet.' : 'Waiting for the first reading…'}</p>
+        <p className="mt-2 text-xs text-text-secondary">{usage.error ? 'No reading yet.' : 'Waiting for the first reading…'}</p>
       ) : (
-        <ul className="pt-0.5">
+        <ul className="mt-2.5 flex flex-col gap-2.5">
           {usage.windows.map((w) => (
             <WindowRow key={w.id} window={w} now={now} />
           ))}
@@ -97,7 +97,8 @@ function Freshness({ stale, ago, error, waiting }: { stale: boolean; ago: string
   )
 }
 
-/** One quota window on one line: label · thin bar · % left · reset text. */
+/** Design 1 quota window: label (+ optional inline counter) & % on top,
+ * 6 px rounded-pill bar & reset countdown on the bottom. */
 function WindowRow({ window, now }: { window: QuotaWindow; now: number }) {
   const t = tone(window)
   const limited = isLimited(window)
@@ -106,7 +107,7 @@ function WindowRow({ window, now }: { window: QuotaWindow; now: number }) {
   const counters = amount(window)
   const resetText = window.resets_at
     ? resets === 'now'
-      ? 'now'
+      ? 'resets now'
       : resets
         ? `in ${resets}`
         : 'no reset'
@@ -115,31 +116,40 @@ function WindowRow({ window, now }: { window: QuotaWindow; now: number }) {
       : 'no reset'
   const tip = [counters, at ? `Resets ${at}` : null].filter(Boolean).join(' · ')
   const pct = Math.round(window.remaining_percent)
+
   const row = (
-    <li className="grid h-6 grid-cols-[5rem_1fr_2.5rem_4.25rem] items-center gap-2">
-      <div className="truncate text-xs font-medium">{window.label}</div>
-      <Progress
-        value={window.remaining_percent}
-        aria-label={`${window.label}: ${pct}% left${limited ? ' (limited)' : ''}`}
-        className="h-0.5"
-        indicatorClassName={FILL[t]}
-      />
-      <div className="text-right">
+    <li className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <span className="truncate text-sm font-medium text-text-primary">{window.label}</span>
+          {counters && <span className="truncate text-xs text-text-tertiary tabular-nums">{counters}</span>}
+        </div>
         {limited ? (
-          <span className="text-xs font-semibold text-danger-fg">limited</span>
+          <Badge variant="danger" className="h-4.5 px-1.5 text-[11px]">
+            limited
+          </Badge>
         ) : (
-          <span className={cn('text-sm font-semibold tabular-nums', PERCENT[t])}>{pct}%</span>
+          <span className={cn('shrink-0 text-sm font-semibold tabular-nums', PERCENT[t])}>{pct}%</span>
         )}
       </div>
-      <div className="truncate text-right text-xs text-text-tertiary tabular-nums">{resetText}</div>
+      <div className="flex items-center gap-2.5">
+        <Progress
+          value={window.remaining_percent}
+          aria-label={`${window.label}: ${pct}% left${limited ? ' (limited)' : ''}`}
+          className={cn('h-1.5 flex-1', limited && 'border border-danger-border bg-danger-bg')}
+          indicatorClassName={cn('rounded-full', FILL[t])}
+        />
+        <span className="shrink-0 text-xs text-text-tertiary tabular-nums">{resetText}</span>
+      </div>
     </li>
   )
+
   if (!tip) return row
   return (
     <Tooltip>
       <TooltipTrigger asChild>{row}</TooltipTrigger>
       <TooltipContent>
-        <span className="block">{counters}</span>
+        {counters && <span className="block">{counters}</span>}
         {at && <span className="block text-text-tertiary">Resets {at}</span>}
       </TooltipContent>
     </Tooltip>

@@ -82,6 +82,9 @@ export interface Backend {
   /** The settings page has painted: the shell shows the window it built
    * hidden, so the first frame is never a white flash in dark mode. */
   settingsReady(): Promise<void>
+  /** Syncs the user's chosen theme (`system` | `light` | `dark`) to the
+   * native settings window chrome (title bar). */
+  setTheme(theme: 'system' | 'light' | 'dark'): Promise<void>
   /** Calls `cb` whenever the readings change; resolves to the unlistener. */
   onUsage(cb: (snapshot: Snapshot) => void): Promise<UnlistenFn>
   onUpdate(cb: (view: UpdateView) => void): Promise<UnlistenFn>
@@ -120,6 +123,7 @@ export const tauriBackend: Backend = {
   installUpdate: () => invoke<void>('install_update'),
   openSettings: () => invoke<void>('open_settings'),
   settingsReady: () => invoke<void>('settings_ready'),
+  setTheme: (theme) => invoke<void>('set_theme', { theme }),
   onUsage: (cb) => listen<Snapshot>(USAGE_EVENT, (event) => cb(event.payload)),
   onUpdate: (cb) => listen<UpdateView>(UPDATE_EVENT, (event) => cb(event.payload)),
   onPanelVisible: (cb) => listen<boolean>(PANEL_VISIBLE_EVENT, (event) => cb(event.payload)),

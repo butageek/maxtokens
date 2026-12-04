@@ -62,8 +62,8 @@ const NAMES: Record<ProviderId, string> = {
   'opencode-go': 'OpenCode Go',
 }
 
-const CURRENT = '0.4.2'
-const NEXT = '0.4.3'
+const CURRENT = '0.5.0'
+const NEXT = '0.5.1'
 
 export function demoBackend(): Backend {
   const flags = hashFlags()
@@ -133,6 +133,7 @@ export function demoBackend(): Backend {
     // A browser tab is no shell: these only matter inside the app.
     openSettings: async () => {},
     settingsReady: async () => {},
+    setTheme: async () => {},
     onUsage: async (cb) => {
       const timer = setInterval(() => cb({ usage: usage(), startup_error: null }), 30_000)
       return () => clearInterval(timer)

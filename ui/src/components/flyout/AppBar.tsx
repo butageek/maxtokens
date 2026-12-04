@@ -1,44 +1,35 @@
-// The flyout's top row (40 px, no border — the hairlines between providers
-// are the only rules): the wordmark, one status dot per provider (the same
-// `dotStatus` as the provider headers, so a glance at the bar says whether
-// anything needs attention), then refresh and settings at the right.
+// The flyout's header bar: Concept 1 gauge+spark brand mark, MaxTokens title,
+// and two subtle bordered Windows 11 icon buttons (Refresh and Settings).
 
+import { BrandMark } from '@/components/fluent/brand-mark'
 import { ArrowClockwise16Regular, Settings16Regular } from '@/components/fluent/icons'
-
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import type { Usage } from '@/types'
-import { PresenceDot } from './PresenceDot'
 
 export function AppBar({
-  usage,
-  now,
   refreshing,
   onRefresh,
   onSettings,
 }: {
-  usage: Usage[]
-  now: number
   refreshing: boolean
   onRefresh: () => void
   onSettings: () => void
 }) {
   return (
-    <header className="flex h-10 shrink-0 items-center gap-2 pr-1.5 pl-3">
-      <h1 className="text-xs font-semibold text-text-secondary">MaxTokens</h1>
-      {usage.length > 0 && (
-        <ul className="flex items-center gap-1" aria-label="Provider status">
-          {usage.map((u) => (
-            <li key={u.provider}>
-              <PresenceDot usage={u} now={now} />
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="ml-auto flex items-center gap-0.5">
+    <header className="flex h-12 shrink-0 items-center gap-2 px-3.5 pt-1">
+      <BrandMark variant="glyph" className="size-5" />
+      <h1 className="text-base font-semibold tracking-tight text-text-primary">MaxTokens</h1>
+      <div className="ml-auto flex items-center gap-1.5">
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="subtle" size="icon-sm" aria-label="Refresh" disabled={refreshing} onClick={onRefresh}>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              className="size-7 rounded-md border-stroke bg-surface-card text-text-secondary hover:bg-subtle-hover hover:text-text-primary"
+              aria-label="Refresh"
+              disabled={refreshing}
+              onClick={onRefresh}
+            >
               <ArrowClockwise16Regular className={refreshing ? 'motion-safe:animate-spin' : undefined} />
             </Button>
           </TooltipTrigger>
@@ -46,7 +37,13 @@ export function AppBar({
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="subtle" size="icon-sm" aria-label="Settings" onClick={onSettings}>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              className="size-7 rounded-md border-stroke bg-surface-card text-text-secondary hover:bg-subtle-hover hover:text-text-primary"
+              aria-label="Settings"
+              onClick={onSettings}
+            >
               <Settings16Regular />
             </Button>
           </TooltipTrigger>

@@ -1,7 +1,6 @@
-// The tray flyout: a 40 px app bar, the providers (or the empty state), the
-// update prompt when one is pending — everything from `useApp` (typed IPC in
-// ipc.ts); `useFlyoutBridge` tells the shell what it needs to size and close
-// the flyout. Settings live in their own window (components/settings).
+// The tray flyout: Windows 11 Quick Settings Mica card with an app bar,
+// elevated provider cards (or onboarding empty state), and a docked update
+// footer when a newer release is pending.
 
 import { useRef, useState } from 'react'
 import { AppBar } from '@/components/flyout/AppBar'
@@ -41,8 +40,6 @@ export default function App() {
         <div className="flex-1 overflow-y-auto">
           <div ref={content}>
             <AppBar
-              usage={usage}
-              now={app.now}
               refreshing={refreshing}
               onRefresh={() => void refresh()}
               onSettings={() => void app.actions.openSettings().catch(() => {})}

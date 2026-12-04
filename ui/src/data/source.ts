@@ -42,6 +42,8 @@ export interface AppActions {
   openSettings(): Promise<void>
   /** The settings page's first paint: the shell shows its window. */
   settingsReady(): Promise<void>
+  /** Syncs the user's theme choice to the native settings window title bar. */
+  setTheme(theme: 'system' | 'light' | 'dark'): Promise<void>
   /** The flyout hooks (ipc.ts `Backend`): whether a text field has focus,
    * document blur, content height, Esc. No-ops outside the shell. */
   panelEditing(editing: boolean): Promise<void>
@@ -188,6 +190,7 @@ export function useApp(options: UseAppOptions = {}): AppData {
       openReleasesPage: async () => b().openReleasesPage(),
       openSettings: async () => b().openSettings(),
       settingsReady: async () => b().settingsReady(),
+      setTheme: async (theme) => b().setTheme(theme),
       panelEditing: async (editing) => b().panelEditing(editing),
       panelBlur: async () => b().panelBlur(),
       setPanelHeight: async (height) => b().setPanelHeight(height),

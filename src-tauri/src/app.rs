@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow,
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Theme, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_window_state::StateFlags;
@@ -74,6 +74,9 @@ pub struct Shell {
     /// True while a background task is building the settings window, so rapid
     /// clicks do not race to create two `"settings"` windows.
     settings_opening: AtomicBool,
+    /// User's chosen window theme (`None` = follow the OS). Applied to the
+    /// settings window's native title bar as well as newly built windows.
+    theme: Mutex<Option<Theme>>,
     /// The readings last sent to the page (`None` until the first push), so
     /// unchanged readings are not re-sent — but the very first, even empty,
     /// reading is.
@@ -124,6 +127,7 @@ pub fn run() {
             commands::install_update,
             commands::open_settings,
             commands::settings_ready,
+            commands::set_theme,
             commands::panel_editing,
             commands::panel_blur,
             commands::set_panel_height,
@@ -136,6 +140,7 @@ pub fn run() {
             height: Mutex::new(FIRST_HEIGHT),
             gate: Arc::new(Gate::new()),
             settings_opening: AtomicBool::new(false),
+            theme: Mutex::new(None),
             pushed: Mutex::new(None),
         })
         .setup(|app| {
@@ -730,9 +735,15 @@ pub(crate) async fn open_settings(app: AppHandle<Rtauri>) -> Result<(), String> 
         .cloned()
         .ok_or_else(|| format!("the `{SETTINGS}` window is not in tauri.conf.json"))?;
 
+    let theme = *app
+        .state::<Shell>()
+        .theme
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let app_build = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        WebviewWindowBuilder::from_config(&app_build, &config).and_then(|builder| builder.build())
+        WebviewWindowBuilder::from_config(&app_build, &config)
+            .and_then(|builder| builder.theme(theme).build())
     })
     .await
     .map_err(|e| format!("cannot create the settings window: {e}"))?
@@ -769,6 +780,23 @@ pub(crate) fn settings_ready(window: &WebviewWindow<Rtauri>) {
     }
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// Applies the user's chosen theme (`"light"`, `"dark"`, or `"system"`) to the
+/// native settings window chrome (title bar) and remembers it for future opens.
+pub(crate) fn set_theme(app: &AppHandle<Rtauri>, theme: &str) {
+    let parsed = match theme {
+        "light" => Some(Theme::Light),
+        "dark" => Some(Theme::Dark),
+        _ => None,
+    };
+    *app.state::<Shell>()
+        .theme
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = parsed;
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        let _ = window.set_theme(parsed);
+    }
 }
 
 fn ui_loop(app: AppHandle<Rtauri>, updates: Arc<Updater>) {
