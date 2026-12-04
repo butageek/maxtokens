@@ -2250,7 +2250,7 @@ dependencies = [
 
 [[package]]
 name = "maxtokens"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "serde",
@@ -4426,7 +4426,7 @@ dependencies = [
 
 [[package]]
 name = "usage-cli"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "clap",
@@ -4436,7 +4436,7 @@ dependencies = [
 
 [[package]]
 name = "usage-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "keyring",

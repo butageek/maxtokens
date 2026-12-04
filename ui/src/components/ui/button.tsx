@@ -1,13 +1,6 @@
-// Adapted from shadcn/ui (https://ui.shadcn.com, MIT License): the same
-// shape (cva variants, `asChild` through Radix Slot), restyled for Fluent 2.
-//
-// Appearances are Fluent's: `primary` (brand), `outline` (the everyday
-// Windows button), `subtle` (transparent until hovered — icon buttons),
-// `transparent` (never tinted; inside another control) and `link`. Sizes follow Fluent
-// too: `sm` 24 px / 12 px type, `md` 32 px / 13 px, and the square `icon-sm`
-// / `icon-md`. Feedback is colour only (100 ms, Fluent's ease); the pointer
-// stays an arrow, as in Windows. Icons size themselves to 16 px (20 on
-// `icon-md`) unless given a `size-*` class.
+// Adapted from shadcn/ui (https://ui.shadcn.com, MIT License), styled for a
+// calm Notion aesthetic: medium weight, whisper-quiet borders, neutral hover
+// fills, and Notion blue primary actions.
 
 import * as React from 'react'
 import { cva, type VariantProps } from 'class-variance-authority'
@@ -15,15 +8,13 @@ import { Slot } from 'radix-ui/slot'
 
 import { cn } from '@/lib/utils'
 
-// Fluent's focus stroke on a button sits inside it: 1 px of the outer
-// colour at the edge, then the 2 px stroke (index.css has the outside one).
-const FOCUS = 'focus-visible:-outline-offset-3 focus-visible:inset-shadow-[0_0_0_1px_var(--focus-outer)]'
-const DISABLED = 'disabled:pointer-events-none'
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring'
+const DISABLED = 'disabled:pointer-events-none disabled:opacity-45'
 
 export const buttonVariants = cva(
   [
-    'inline-flex shrink-0 cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent font-semibold whitespace-nowrap select-none',
-    'transition-[background-color,border-color,color] duration-100 ease-[cubic-bezier(0.33,0,0.67,1)]',
+    'inline-flex shrink-0 cursor-default items-center justify-center gap-1.5 rounded-md border border-transparent font-medium whitespace-nowrap select-none',
+    'transition-[background-color,border-color,color,opacity] duration-100 ease-out',
     '[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*="size-"])]:size-4',
     DISABLED,
     FOCUS,
@@ -31,30 +22,21 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        primary: cn(
-          'bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed',
-          'disabled:border-transparent disabled:bg-surface-disabled disabled:text-text-disabled',
-        ),
-        outline: cn(
-          'border-stroke-strong bg-surface text-text-primary hover:bg-surface-muted active:bg-subtle-pressed',
-          'disabled:border-stroke-disabled disabled:bg-surface-disabled disabled:text-text-disabled',
-        ),
-        subtle: cn(
+        primary: 'bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-pressed',
+        outline:
+          'border-stroke-strong bg-surface text-text-primary hover:bg-subtle-hover active:bg-subtle-pressed',
+        subtle:
           'bg-transparent text-text-secondary hover:bg-subtle-hover hover:text-text-primary active:bg-subtle-pressed',
-          'disabled:text-text-disabled',
-        ),
-        transparent: cn(
-          'bg-transparent text-text-secondary hover:text-text-primary active:text-text-primary',
-          'disabled:text-text-disabled',
-        ),
-        // A Fluent link: the brand colour, underlined on hover.
-        link: 'text-link underline-offset-4 hover:text-link-hover hover:underline active:text-link-pressed disabled:text-text-disabled',
+        transparent: 'bg-transparent text-text-secondary hover:text-text-primary active:text-text-primary',
+        danger:
+          'bg-transparent text-danger-fg hover:bg-danger-bg active:bg-danger-bg/80',
+        link: 'text-link underline-offset-4 hover:text-link-hover hover:underline active:text-link-pressed',
       },
       size: {
         sm: 'h-6 gap-1 px-2 text-xs',
-        md: 'h-8 px-3 text-sm',
+        md: 'h-7.5 px-2.5 text-xs',
         'icon-sm': 'size-6',
-        'icon-md': 'size-8 [&_svg:not([class*="size-"])]:size-5',
+        'icon-md': 'size-7.5 [&_svg:not([class*="size-"])]:size-4',
       },
     },
     defaultVariants: {

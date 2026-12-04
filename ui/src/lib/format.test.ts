@@ -1,7 +1,7 @@
 // Run with `npm test` (Node's built-in runner; TypeScript is stripped natively).
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compact, countdown, dotStatus, fetchedAgo, isStale, shortError, summarize, tone } from './format.ts'
+import { compact, countdown, dotStatus, fetchedAgo, isStale, shortError, summarize, tone, updatedPhrase, windowPercent } from './format.ts'
 import type { QuotaWindow, Usage } from '../types.ts'
 
 const MINUTE = 60_000
@@ -96,4 +96,18 @@ test('shortError shrinks URLs to their host and leaves the rest of the message',
   assert.equal(shortError('zai: the API key was rejected (HTTP 401)'), 'zai: the API key was rejected (HTTP 401)')
   assert.equal(shortError('no key for zai: set ZAI_API_KEY'), 'no key for zai: set ZAI_API_KEY')
   assert.equal(shortError('could not reach https://api.z.ai (see https://example.com/a/b).'), 'could not reach api.z.ai (see example.com).')
+})
+
+test('updatedPhrase shows just now under 30s and delegates after', () => {
+  assert.equal(updatedPhrase(null, now), null)
+  assert.equal(updatedPhrase(iso(-12_000), now), 'just now')
+  assert.equal(updatedPhrase(iso(5_000), now), 'just now')
+  assert.equal(updatedPhrase(iso(-45_000), now), '45s ago')
+  assert.equal(updatedPhrase(iso(-5 * MINUTE), now), '5m ago')
+})
+
+test('windowPercent returns remaining or used percent by metric', () => {
+  const w = window({ used_percent: 22, remaining_percent: 78 })
+  assert.equal(windowPercent(w, 'left'), 78)
+  assert.equal(windowPercent(w, 'used'), 22)
 })

@@ -1,12 +1,13 @@
-// One provider's elevated settings card (Design 1): name, right-aligned status
-// badge, masked key input with show/hide toggle, Test / Save / Remove action
-// bar, and inline test/save outcome banner.
+// One provider's Notion-style settings block: flat hairline-separated row
+// with provider icon, status pill, masked key input, Test / Save / Remove
+// controls, and inline outcome callout.
 
 import { useState, type FormEvent } from 'react'
 
+import { ProviderIcon } from '@/components/flyout/ProviderIcon'
 import { Hint } from '@/components/fluent/hint'
-import { MessageBar } from '@/components/fluent/message-bar'
 import { Delete16Regular, Eye16Regular, EyeOff16Regular, Info16Regular } from '@/components/fluent/icons'
+import { MessageBar } from '@/components/fluent/message-bar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -59,14 +60,14 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
     })
 
   return (
-    <section
-      className="rounded-lg border border-stroke bg-surface-card p-4 shadow-card"
-      aria-label={info.name}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="truncate text-base font-semibold text-text-primary">{info.name}</h2>
-          <p className="mt-0.5 text-xs text-text-secondary">{info.hint}</p>
+    <section className="py-4.5" aria-label={info.name}>
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <ProviderIcon provider={info.provider} name={info.name} size="md" className="mt-0.5" />
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-text-primary">{info.name}</h2>
+            <p className="mt-0.5 text-xs text-text-secondary">{info.hint}</p>
+          </div>
         </div>
         {info.from_env ? (
           <Hint text={`${info.key_var} is set`}>
@@ -80,8 +81,8 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
       </div>
 
       {info.from_env ? (
-        <MessageBar intent="accent" icon={<Info16Regular className="mt-px size-4 text-primary" />} className="mt-3">
-          <code className="font-mono font-medium">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key saved here.
+        <MessageBar intent="info" icon={<Info16Regular className="mt-px size-4 text-text-secondary" />} className="mt-3">
+          <code className="font-mono font-medium text-text-primary">{info.key_var}</code> is set in the environment and takes precedence. Unset it to use a key saved here.
         </MessageBar>
       ) : (
         <form onSubmit={save} className="mt-3 flex flex-col gap-2.5">
@@ -90,7 +91,7 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
               id={`key-${info.provider}`}
               aria-label={`${info.name} API key`}
               type={show ? 'text' : 'password'}
-              className="pr-8 font-mono"
+              className="pr-8 font-mono text-xs"
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder={info.stored ? 'Saved — paste a key to replace it' : 'Paste your API key'}
@@ -124,7 +125,7 @@ export function KeyEditor({ info, actions }: { info: KeyInfo; actions: AppAction
               {busy === 'save' ? 'Saving…' : info.stored ? 'Replace key' : 'Save'}
             </Button>
             {info.stored && (
-              <Button onClick={remove} disabled={disabled} className="ml-auto">
+              <Button variant="danger" onClick={remove} disabled={disabled} className="ml-auto">
                 <Delete16Regular />
                 {busy === 'remove' ? 'Removing…' : 'Remove'}
               </Button>

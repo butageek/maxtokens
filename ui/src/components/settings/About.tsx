@@ -1,5 +1,5 @@
-// The "About" settings page (Design 1): elevated hero card with Concept 1
-// brand tile, version badge, update check/install actions, and releases link.
+// The "About" settings section (Notion style): flat hairline-separated rows
+// for version identity, in-place update controls, and GitHub Releases link.
 
 import { useState } from 'react'
 
@@ -37,53 +37,72 @@ export function About({ update, actions }: { update: UpdateView | null; actions:
     }
   }
 
+  const hasAlert = Boolean(error || update?.state === 'install_failed' || update?.state === 'failed')
+
   return (
     <section aria-labelledby="about-heading">
-      <h1 id="about-heading" className="text-2xl font-semibold tracking-tight text-text-primary">
-        About
-      </h1>
-      <p className="mt-1 text-xs text-text-secondary">Version details and in-place updates.</p>
+      <header className="border-b border-stroke pb-3.5">
+        <h1 id="about-heading" className="text-base font-semibold tracking-[-0.01em] text-text-primary">
+          About
+        </h1>
+        <p className="mt-1 text-xs text-text-secondary">Version details and in-place updates.</p>
+      </header>
 
-      <div className="mt-4 rounded-lg border border-stroke bg-surface-card p-4 shadow-card">
-        <div className="flex items-center gap-3.5">
-          <BrandMark variant="tile" className="size-12" />
+      <div className="divide-y divide-stroke">
+        <div className="flex items-center gap-3 py-4.5">
+          <BrandMark variant="tile" className="size-10" />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <h2 className="text-lg font-semibold text-text-primary">MaxTokens</h2>
+              <h2 className="text-sm font-semibold text-text-primary">MaxTokens</h2>
               <Badge variant="subtle">v{update?.current ?? '…'}</Badge>
             </div>
             <p className="mt-0.5 text-xs text-text-secondary">See your limits before you hit them.</p>
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-stroke pt-3.5">
-          {update?.install && (
-            <Button variant="primary" onClick={() => void install()} disabled={working || !update.install[1]}>
-              <ArrowDownload16Regular />
-              {busy === 'install' ? 'Starting…' : update.install[0]}
-            </Button>
-          )}
-          <Button onClick={() => void check()} disabled={working}>
-            <ArrowClockwise16Regular className={checking ? 'motion-safe:animate-spin' : undefined} />
-            {checking ? 'Checking…' : 'Check for updates'}
-          </Button>
-          <Button variant="link" className="ml-auto" onClick={() => void actions.openReleasesPage()}>
+        <div className="py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-medium text-text-primary">Updates</h2>
+              <p className="mt-0.5 text-xs text-text-secondary">
+                {!hasAlert && update?.status ? update.status : 'Check GitHub for a newer release.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {update?.install && (
+                <Button variant="primary" onClick={() => void install()} disabled={working || !update.install[1]}>
+                  <ArrowDownload16Regular />
+                  {busy === 'install' ? 'Starting…' : update.install[0]}
+                </Button>
+              )}
+              <Button onClick={() => void check()} disabled={working}>
+                <ArrowClockwise16Regular className={checking ? 'motion-safe:animate-spin' : undefined} />
+                {checking ? 'Checking…' : 'Check for updates'}
+              </Button>
+            </div>
+          </div>
+
+          {error ? (
+            <MessageBar intent="danger" className="mt-3">
+              {error}
+            </MessageBar>
+          ) : update?.state === 'install_failed' || update?.state === 'failed' ? (
+            <MessageBar intent={update.state === 'install_failed' ? 'danger' : 'caution'} className="mt-3">
+              {update.status}
+            </MessageBar>
+          ) : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-4 py-4">
+          <div className="min-w-0">
+            <h2 className="text-sm font-medium text-text-primary">Release notes</h2>
+            <p className="mt-0.5 text-xs text-text-secondary">Read changelogs and download portable builds on GitHub.</p>
+          </div>
+          <Button variant="outline" onClick={() => void actions.openReleasesPage()}>
             Releases
             <ArrowExportUp16Regular />
           </Button>
         </div>
-
-        {error ? (
-          <MessageBar intent="danger" className="mt-3">
-            {error}
-          </MessageBar>
-        ) : update?.state === 'install_failed' || update?.state === 'failed' ? (
-          <MessageBar intent={update.state === 'install_failed' ? 'danger' : 'caution'} className="mt-3">
-            {update.status}
-          </MessageBar>
-        ) : (
-          update?.status && <p className="mt-2.5 text-xs text-text-tertiary">{update.status}</p>
-        )}
       </div>
     </section>
   )

@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* ------------------------------------------------------------------ tokens --
- * Fluent 2 (Windows 11 Mica), Light + Dark themes.
+ * Notion-inspired calm paper Light + matte Dark palette.
  * `initTheme()` sets `data-resolved-theme="light" | "dark"` on `<html>` before
  * React mounts (`src/data/theme.ts`), following Windows by default (`system`)
  * and supporting explicit Light/Dark overrides synced across both windows. */
@@ -9,156 +9,168 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces: Windows 11 Mica shell (`--shell`) + crisp elevated cards. */
-  --shell: #f3f3f3;
-  --background: #f3f3f3;
-  --foreground: #1b1b1b;
+  /* Surfaces: crisp Notion paper (`--surface`) + warm stone sidebar (`--shell`). */
+  --shell: #f7f7f5;
+  --background: #ffffff;
+  --foreground: #37352f;
   --card: #ffffff;
-  --card-foreground: #1b1b1b;
+  --card-foreground: #37352f;
   --popover: #ffffff;
-  --popover-foreground: #1b1b1b;
+  --popover-foreground: #37352f;
   --surface: #ffffff;
-  --surface-disabled: #f0f0f0;
+  --surface-disabled: #f7f7f5;
   --surface-card: #ffffff;
-  --surface-muted: #f6f6f6;
-  --subtle-hover: rgba(0, 0, 0, 0.045);
-  --subtle-pressed: rgba(0, 0, 0, 0.075);
+  --surface-muted: #f7f7f5;
+  --segment-active: #efefed;
+  --subtle-hover: rgba(55, 53, 47, 0.055);
+  --subtle-pressed: rgba(55, 53, 47, 0.095);
 
-  /* Text: primary, secondary, tertiary, disabled. */
-  --text-primary: #1b1b1b;
-  --text-secondary: #525252;
-  --text-tertiary: #6e6e6e;
-  --text-disabled: #a6a6a6;
-  --muted: #ececec;
-  --muted-foreground: #616161;
+  /* Text: Notion warm ink hierarchy. */
+  --text-primary: #1f1e1b;
+  --text-secondary: #787774;
+  --text-tertiary: #9b9a97;
+  --text-disabled: #b4b4b0;
+  --muted: #efefed;
+  --muted-foreground: #787774;
 
-  /* Brand (Windows 11 Fluent blue). */
-  --primary: #0f6cbd;
-  --primary-hover: #115ea3;
-  --primary-pressed: #0c4b85;
+  /* Brand (Notion blue for primary CTAs & links). */
+  --primary: #2383e2;
+  --primary-hover: #0075d4;
+  --primary-pressed: #0066be;
   --primary-foreground: #ffffff;
-  --secondary: #f5f5f5;
-  --secondary-foreground: #1b1b1b;
-  --accent: #f0f4f8;
-  --accent-foreground: #1b1b1b;
-  --brand-tint: #ebf3fc;
-  --brand-tint-hover: #cfe4fa;
-  --link: #0f6cbd;
-  --link-hover: #0c4b85;
+  --secondary: #f7f7f5;
+  --secondary-foreground: #37352f;
+  --accent: #f7f7f5;
+  --accent-foreground: #37352f;
+  --brand-tint: rgba(35, 131, 226, 0.1);
+  --brand-tint-hover: rgba(35, 131, 226, 0.18);
+  --link: #2383e2;
+  --link-hover: #0066be;
+  --link-pressed: #00549e;
 
-  /* Strokes: 1 px hairlines and control outlines. */
-  --border: rgba(0, 0, 0, 0.08);
-  --input: rgba(0, 0, 0, 0.14);
-  --stroke: rgba(0, 0, 0, 0.085);
-  --stroke-strong: rgba(0, 0, 0, 0.15);
-  --stroke-accessible: #616161;
-  --stroke-faint: rgba(0, 0, 0, 0.05);
-  --stroke-disabled: rgba(0, 0, 0, 0.08);
-  --ring: #0f6cbd;
-  --focus-inner: #000000;
+  /* Strokes: Notion ultra-subtle 1 px hairlines. */
+  --border: rgba(55, 53, 47, 0.09);
+  --input: rgba(55, 53, 47, 0.16);
+  --stroke: rgba(55, 53, 47, 0.09);
+  --stroke-strong: rgba(55, 53, 47, 0.16);
+  --stroke-accessible: rgba(55, 53, 47, 0.32);
+  --stroke-faint: rgba(55, 53, 47, 0.055);
+  --stroke-disabled: rgba(55, 53, 47, 0.08);
+  --ring: #2383e2;
+  --focus-ring: rgba(35, 131, 226, 0.28);
+  --focus-inner: #2383e2;
   --focus-outer: #ffffff;
 
-  /* Status: success, caution, danger. */
-  --success: #107c10;
-  --success-fg: #0e700e;
-  --success-bg: #eef8ee;
-  --success-border: #a7d9a7;
-  --caution: #e05a0c;
-  --caution-fg: #a84207;
-  --caution-bg: #fff5ee;
-  --caution-border: #f8c7a3;
-  --danger: #c50f1f;
-  --danger-fg: #b10e1c;
-  --danger-bg: #fdeff0;
-  --danger-border: #eba9af;
-  --destructive: #c50f1f;
+  /* Status & quota bar accents (Orca emerald + Notion semantic pastels). */
+  --bar-ok: #0f9d68;
+  --bar-neutral: #a6a5a1;
+  --success: #0f9d68;
+  --success-fg: #0f7b52;
+  --success-bg: #edf7f1;
+  --success-border: rgba(15, 123, 82, 0.22);
+  --caution: #d9730d;
+  --caution-fg: #b85d00;
+  --caution-bg: #fdf5ec;
+  --caution-border: rgba(217, 115, 13, 0.26);
+  --danger: #e03e3e;
+  --danger-fg: #c93434;
+  --danger-bg: #fdebeb;
+  --danger-border: rgba(224, 62, 62, 0.24);
+  --destructive: #e03e3e;
   --destructive-foreground: #ffffff;
 
   /* Progress tracks and the idle presence dot. */
-  --track: #e3e6eb;
-  --dot-neutral: #787878;
+  --track: #efefed;
+  --dot-neutral: #9b9a97;
 
-  /* Radius: 12 px flyout shell, 8 px cards/tooltips, 6 px controls. */
-  --radius-surface: 10px;
+  /* Radius: 12 px flyout shell, 8 px containers/tooltips, 6 px controls. */
+  --radius-surface: 8px;
   --radius-control: 6px;
   --radius-small: 4px;
 
-  /* Elevation. */
-  --shadow-ambient: rgba(0, 0, 0, 0.10);
-  --shadow-key: rgba(0, 0, 0, 0.12);
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --elevation-8: 0 0 2px var(--shadow-ambient), 0 4px 8px var(--shadow-key);
-  --elevation-16: 0 0 2px var(--shadow-ambient), 0 8px 16px var(--shadow-key);
-  --elevation-28: 0 0 8px var(--shadow-ambient), 0 14px 28px var(--shadow-key);
+  /* Elevation: Notion keeps elevation whisper-quiet. */
+  --shadow-ambient: rgba(15, 15, 15, 0.05);
+  --shadow-key: rgba(15, 15, 15, 0.1);
+  --card-shadow: 0 1px 2px rgba(15, 15, 15, 0.03);
+  --elevation-8: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 3px 6px rgba(15, 15, 15, 0.08);
+  --elevation-16: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 6px 16px rgba(15, 15, 15, 0.1);
+  --elevation-28: 0 0 0 1px rgba(15, 15, 15, 0.05), 0 12px 28px rgba(15, 15, 15, 0.14);
 }
 
 :root[data-resolved-theme="dark"] {
   color-scheme: dark;
 
   --shell: #202020;
-  --background: #202020;
-  --foreground: #f5f5f5;
-  --card: #2b2b2b;
-  --card-foreground: #f5f5f5;
-  --popover: #323232;
-  --popover-foreground: #f5f5f5;
-  --surface: #2d2d2d;
-  --surface-disabled: #1b1b1b;
-  --surface-card: #2b2b2b;
-  --surface-muted: #333333;
-  --subtle-hover: rgba(255, 255, 255, 0.06);
-  --subtle-pressed: rgba(255, 255, 255, 0.09);
+  --background: #191919;
+  --foreground: #e3e3e1;
+  --card: #191919;
+  --card-foreground: #e3e3e1;
+  --popover: #252525;
+  --popover-foreground: #e3e3e1;
+  --surface: #191919;
+  --surface-disabled: #202020;
+  --surface-card: #1f1f1f;
+  --surface-muted: #252525;
+  --segment-active: #2f2f2f;
+  --subtle-hover: rgba(255, 255, 255, 0.055);
+  --subtle-pressed: rgba(255, 255, 255, 0.095);
 
-  --text-primary: #f5f5f5;
-  --text-secondary: #cfcfcf;
-  --text-tertiary: #9e9e9e;
-  --text-disabled: #666666;
-  --muted: #333333;
-  --muted-foreground: #a3a3a3;
+  --text-primary: #ebebea;
+  --text-secondary: #9b9a97;
+  --text-tertiary: #6e6e6b;
+  --text-disabled: #555552;
+  --muted: #2f2f2f;
+  --muted-foreground: #9b9a97;
 
-  --primary: #3b9ef5;
-  --primary-hover: #53acf8;
-  --primary-pressed: #2788df;
-  --primary-foreground: #09131d;
-  --secondary: #323232;
-  --secondary-foreground: #f5f5f5;
-  --accent: #333333;
-  --accent-foreground: #f5f5f5;
-  --brand-tint: rgba(59, 158, 245, 0.14);
-  --brand-tint-hover: rgba(59, 158, 245, 0.28);
-  --link: #5ab0ff;
-  --link-hover: #7ec4ff;
+  --primary: #2383e2;
+  --primary-hover: #3b95ec;
+  --primary-pressed: #1b72c9;
+  --primary-foreground: #ffffff;
+  --secondary: #252525;
+  --secondary-foreground: #ebebea;
+  --accent: #252525;
+  --accent-foreground: #ebebea;
+  --brand-tint: rgba(35, 131, 226, 0.16);
+  --brand-tint-hover: rgba(35, 131, 226, 0.26);
+  --link: #529cca;
+  --link-hover: #73b4dc;
+  --link-pressed: #3e87b5;
 
-  --border: rgba(255, 255, 255, 0.085);
-  --input: rgba(255, 255, 255, 0.14);
-  --stroke: rgba(255, 255, 255, 0.085);
+  --border: rgba(255, 255, 255, 0.09);
+  --input: rgba(255, 255, 255, 0.15);
+  --stroke: rgba(255, 255, 255, 0.09);
   --stroke-strong: rgba(255, 255, 255, 0.15);
-  --stroke-accessible: #a3a3a3;
-  --stroke-faint: rgba(255, 255, 255, 0.05);
-  --stroke-disabled: rgba(255, 255, 255, 0.08);
-  --ring: #5ab0ff;
-  --focus-inner: #ffffff;
-  --focus-outer: #000000;
+  --stroke-accessible: rgba(255, 255, 255, 0.28);
+  --stroke-faint: rgba(255, 255, 255, 0.055);
+  --stroke-disabled: rgba(255, 255, 255, 0.07);
+  --ring: #529cca;
+  --focus-ring: rgba(82, 156, 202, 0.34);
+  --focus-inner: #529cca;
+  --focus-outer: #191919;
 
-  --success: #54b054;
-  --success-fg: #6ccb5f;
-  --success-bg: rgba(108, 203, 95, 0.14);
-  --success-border: rgba(108, 203, 95, 0.30);
-  --caution: #f78930;
-  --caution-fg: #fbb16c;
-  --caution-bg: rgba(247, 137, 48, 0.14);
-  --caution-border: rgba(247, 137, 48, 0.32);
-  --danger: #e8535f;
-  --danger-fg: #ff8c95;
-  --danger-bg: rgba(232, 83, 95, 0.15);
-  --danger-border: rgba(232, 83, 95, 0.35);
+  --bar-ok: #2ea06e;
+  --bar-neutral: #6b6b68;
+  --success: #2ea06e;
+  --success-fg: #4cc38a;
+  --success-bg: rgba(46, 160, 110, 0.15);
+  --success-border: rgba(76, 195, 138, 0.28);
+  --caution: #e88b2e;
+  --caution-fg: #ffa344;
+  --caution-bg: rgba(232, 139, 46, 0.15);
+  --caution-border: rgba(255, 163, 68, 0.28);
+  --danger: #e5534b;
+  --danger-fg: #ff7369;
+  --danger-bg: rgba(229, 83, 75, 0.16);
+  --danger-border: rgba(255, 115, 105, 0.3);
 
-  --track: #3b3b3b;
-  --dot-neutral: #9a9a9a;
+  --track: #2c2c2c;
+  --dot-neutral: #7a7a77;
 
-  --shadow-ambient: rgba(0, 0, 0, 0.28);
-  --shadow-key: rgba(0, 0, 0, 0.34);
-  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  --shadow-ambient: rgba(0, 0, 0, 0.32);
+  --shadow-key: rgba(0, 0, 0, 0.42);
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --elevation-8: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 4px 10px rgba(0, 0, 0, 0.36);
+  --elevation-16: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 8px 20px rgba(0, 0, 0, 0.44);
 }
 
 /* Pre-JS fallback before `initTheme()` runs on initial document load. */
@@ -166,17 +178,17 @@
   :root:not([data-resolved-theme="light"]) {
     color-scheme: dark;
     --shell: #202020;
-    --background: #202020;
-    --surface: #2d2d2d;
-    --surface-card: #2b2b2b;
-    --text-primary: #f5f5f5;
+    --background: #191919;
+    --surface: #191919;
+    --surface-card: #1f1f1f;
+    --text-primary: #ebebea;
   }
 }
 
 @theme inline {
-  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", "Segoe UI Web (West European)", system-ui,
-    -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", Helvetica, Arial,
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Menlo, Consolas, monospace;
 
   --color-shell: var(--shell);
   --color-background: var(--background);
@@ -205,6 +217,7 @@
   --color-surface-disabled: var(--surface-disabled);
   --color-surface-card: var(--surface-card);
   --color-surface-muted: var(--surface-muted);
+  --color-segment-active: var(--segment-active);
   --color-subtle-hover: var(--subtle-hover);
   --color-subtle-pressed: var(--subtle-pressed);
   --color-text-primary: var(--text-primary);
@@ -215,11 +228,14 @@
   --color-brand-tint-hover: var(--brand-tint-hover);
   --color-link: var(--link);
   --color-link-hover: var(--link-hover);
+  --color-link-pressed: var(--link-pressed);
   --color-stroke: var(--stroke);
   --color-stroke-strong: var(--stroke-strong);
   --color-stroke-accessible: var(--stroke-accessible);
   --color-stroke-faint: var(--stroke-faint);
   --color-stroke-disabled: var(--stroke-disabled);
+  --color-bar-ok: var(--bar-ok);
+  --color-bar-neutral: var(--bar-neutral);
   --color-success: var(--success);
   --color-success-fg: var(--success-fg);
   --color-success-bg: var(--success-bg);
@@ -260,8 +276,8 @@
   --text-2xl: 1.5rem;
   --text-2xl--line-height: 2rem;
 
-  --animate-fade-in: fade-in 150ms cubic-bezier(0, 0, 0, 1);
-  --animate-fade-out: fade-out 100ms cubic-bezier(1, 0, 1, 1);
+  --animate-fade-in: fade-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-fade-out: fade-out 100ms ease-in;
 
   @keyframes fade-in {
     from {
@@ -306,12 +322,12 @@
   }
 
   :root[data-view="settings"] {
-    background: var(--shell);
+    background: var(--surface);
     overflow: hidden;
   }
 
   :root[data-view="settings"] body {
-    background: var(--shell);
+    background: var(--surface);
     overflow: hidden;
   }
 
@@ -327,13 +343,12 @@
 
   :root[data-view="settings"] * {
     scrollbar-width: thin;
-    scrollbar-color: var(--stroke-accessible) transparent;
+    scrollbar-color: var(--stroke-strong) transparent;
   }
 
   :where(button, input, a, [tabindex]):focus-visible {
     outline: 2px solid var(--focus-inner);
     outline-offset: 1px;
-    box-shadow: 0 0 0 1px var(--focus-outer);
   }
 
   ::selection {
@@ -342,10 +357,10 @@
 }
 
 @layer components {
-  /* The flyout surface: Windows 11 Quick Settings Mica card, rounded 12 px,
-   * with a crisp 1 px border so it reads cleanly against any desktop. */
+  /* The flyout surface: calm flat Notion paper surface, rounded 12 px,
+   * with a crisp 1 px hairline border so it reads cleanly against any desktop. */
   .flyout {
-    @apply relative flex h-full flex-col overflow-hidden rounded-xl border bg-shell text-text-primary select-none;
+    @apply relative flex h-full flex-col overflow-hidden rounded-xl border bg-surface text-text-primary select-none;
     border-color: var(--stroke-strong);
   }
 }

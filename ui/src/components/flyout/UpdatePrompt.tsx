@@ -1,6 +1,5 @@
-// Docked update footer at the base of the flyout: shows only when a newer
-// release is available or an install failed, with a crisp primary Install
-// action and a Releases link.
+// Docked update footer at the base of the flyout: calm Notion hairline footer
+// showing only when a newer release is available or an install failed.
 
 import { useState } from 'react'
 import { ArrowDownload16Regular, ArrowExportUp16Regular } from '@/components/fluent/icons'
@@ -36,13 +35,13 @@ export function UpdatePrompt({ update, actions }: { update: UpdateView; actions:
       role={failed ? 'alert' : 'status'}
       className={cn(
         'flex flex-col gap-1.5 border-t px-3.5 py-2.5',
-        failed ? 'border-danger-border bg-danger-bg' : 'border-stroke bg-brand-tint',
+        failed ? 'border-danger-border bg-danger-bg' : 'border-stroke bg-shell',
       )}
     >
       <div className="flex items-center gap-2">
         <ArrowDownload16Regular className={cn('size-4 shrink-0', failed ? 'text-danger-fg' : 'text-primary')} />
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-text-primary">{shortText}</span>
-        <Button variant="link" size="sm" className="px-1" onClick={() => void actions.openReleasesPage()}>
+        <Button variant="subtle" size="sm" className="px-1.5 text-text-secondary" onClick={() => void actions.openReleasesPage()}>
           Notes
           <ArrowExportUp16Regular className="size-3.5" />
         </Button>

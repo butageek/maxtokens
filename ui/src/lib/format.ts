@@ -130,3 +130,18 @@ export function clock(iso: string | null | undefined): string | null {
   if (Number.isNaN(at)) return null
   return CLOCK_FORMAT.format(at)
 }
+
+/** Human-friendly age for detail headers: "just now" under 30 s, else `fetchedAgo`. */
+export function updatedPhrase(fetchedAt: string | null | undefined, now: number): string | null {
+  if (!fetchedAt) return null
+  const at = Date.parse(fetchedAt)
+  if (Number.isNaN(at)) return null
+  const secs = Math.max(0, Math.round((now - at) / 1000))
+  if (secs < 30) return 'just now'
+  return fetchedAgo(fetchedAt, now)
+}
+
+/** Percentage value for a quota window according to the chosen metric (`left` or `used`). */
+export function windowPercent(window: QuotaWindow, metric: 'left' | 'used'): number {
+  return metric === 'used' ? window.used_percent : window.remaining_percent
+}

@@ -62,8 +62,8 @@ const NAMES: Record<ProviderId, string> = {
   'opencode-go': 'OpenCode Go',
 }
 
-const CURRENT = '0.5.0'
-const NEXT = '0.5.1'
+const CURRENT = '0.6.0'
+const NEXT = '0.6.1'
 
 export function demoBackend(): Backend {
   const flags = hashFlags()
