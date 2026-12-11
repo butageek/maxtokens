@@ -30,23 +30,24 @@ use maxtokens_logic::host::menu_lines;
 use maxtokens_logic::update::Updater;
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
-    NOTIFYICON_VERSION_4,
+    Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW,
-    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    AppendMenuW, ChangeWindowMessageFilterEx, CreateIconFromResourceEx, CreatePopupMenu,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW, GetCursorPos,
+    GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
+    MSGFLT_ALLOW, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_CLOSE, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPED,
 };
 
 use crate::app::AppEvent;
@@ -79,7 +80,9 @@ pub fn icon_rect(tray_hwnd: Hwnd) -> Option<Rect> {
 /// Latest tooltip / visibility request, coalesced for the icon thread.
 struct NotifyState {
     tooltip: String,
-    /// The icon must be (re)added: first start or Explorer restarted.
+    /// Whether `NIM_ADD` has already succeeded at least once.
+    added: bool,
+    /// The icon must be (re)added: initial add failed or Explorer restarted.
     need_add: bool,
     stop: bool,
     revision: u64,
@@ -90,6 +93,7 @@ struct NotifyState {
 /// remove the icon before the process exits, or Windows leaves a ghost).
 pub struct TrayRuntime {
     tray_hwnd: AtomicIsize,
+    tray_icon: AtomicIsize,
     app_tx: Sender<AppEvent>,
     watchdog_tx: Sender<WatchdogEvent>,
     updater: Arc<Updater>,
@@ -104,6 +108,10 @@ pub type TrayHandle = Arc<TrayRuntime>;
 impl TrayRuntime {
     pub fn tray_hwnd(&self) -> Hwnd {
         Hwnd::from_raw(HWND(self.tray_hwnd.load(Ordering::Acquire) as *mut c_void))
+    }
+
+    fn tray_icon(&self) -> HICON {
+        HICON(self.tray_icon.load(Ordering::Acquire) as *mut c_void)
     }
 
     /// Publishes the newest tooltip. Cheap and thread-safe; the icon thread
@@ -169,11 +177,13 @@ pub fn start(
 ) -> Result<TrayHandle, String> {
     let runtime = Arc::new(TrayRuntime {
         tray_hwnd: AtomicIsize::new(0),
+        tray_icon: AtomicIsize::new(0),
         app_tx,
         watchdog_tx,
         updater,
         state: Mutex::new(NotifyState {
             tooltip: "MaxTokens".into(),
+            added: false,
             need_add: true,
             stop: false,
             revision: 0,
@@ -215,10 +225,14 @@ pub fn start(
 /// The message thread: window, callbacks, hover tracking, context menu.
 fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
     unsafe {
+        let com_ok = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
         let instance = match GetModuleHandleW(None) {
             Ok(instance) => instance,
             Err(e) => {
                 let _ = ready.send(Err(format!("GetModuleHandleW failed: {e}")));
+                if com_ok {
+                    CoUninitialize();
+                }
                 return;
             }
         };
@@ -235,18 +249,21 @@ fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
             // A previous registration in this process is fine; nothing else is.
             if error.code().0 as u32 != 1410 {
                 let _ = ready.send(Err(format!("RegisterClassW failed: {error}")));
+                if com_ok {
+                    CoUninitialize();
+                }
                 return;
             }
         }
-        TASK_CREATED.get_or_init(|| {
+        let task_created = *TASK_CREATED.get_or_init(|| {
             let name = HSTRING::from("TaskbarCreated");
             RegisterWindowMessageW(&name)
         });
         let hwnd = match CreateWindowExW(
-            WINDOW_EX_STYLE(0),
+            WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED | WS_EX_TOOLWINDOW,
             &class_name,
             &HSTRING::from("MaxTokens"),
-            WINDOW_STYLE(0),
+            WS_OVERLAPPED,
             0,
             0,
             0,
@@ -259,14 +276,36 @@ fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
             Ok(hwnd) => hwnd,
             Err(e) => {
                 let _ = ready.send(Err(format!("CreateWindowExW failed: {e}")));
+                if com_ok {
+                    CoUninitialize();
+                }
                 return;
             }
         };
+        if task_created != 0 {
+            let _ = ChangeWindowMessageFilterEx(hwnd, task_created, MSGFLT_ALLOW, None);
+        }
         if TRAY_RUNTIME.set(Arc::clone(&runtime)).is_err() {
             let _ = ready.send(Err("the tray runtime was already published".into()));
-            let _ = DestroyWindow(hwnd);
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            if com_ok {
+                CoUninitialize();
+            }
             return;
         }
+
+        // Load the tray icon from memory (zero %TEMP% file writes) and register
+        // it directly on the HWND's owning thread right away.
+        let icon = load_tray_icon(HINSTANCE(instance.0));
+        runtime.tray_icon.store(icon.0 as isize, Ordering::Release);
+        let mut nid = base_notify_data(Hwnd::from_raw(hwnd), icon);
+        copy_wide(&mut nid.szTip, "MaxTokens");
+        if Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+            let mut state = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.added = true;
+            state.need_add = false;
+        }
+
         let _ = ready.send(Ok(Hwnd::from_raw(hwnd)));
 
         let mut message = MSG::default();
@@ -278,6 +317,12 @@ fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        if !icon.is_invalid() {
+            let _ = DestroyIcon(icon);
+        }
+        if com_ok {
+            CoUninitialize();
+        }
     }
 }
 
@@ -285,9 +330,10 @@ fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
 fn icon_loop(runtime: TrayHandle) {
     // This thread must never compete with the GPUI frame loop or the polling
     // threads when Explorer is busy.
-    unsafe {
+    let com_ok = unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-    }
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok()
+    };
     let hwnd = {
         let mut waited = 0u32;
         loop {
@@ -300,19 +346,29 @@ fn icon_loop(runtime: TrayHandle) {
         }
     };
     if !hwnd.is_valid() {
+        if com_ok {
+            unsafe { CoUninitialize() };
+        }
         return;
     }
-    let icon = load_tray_icon();
-    let mut added = false;
-    let mut applied = u64::MAX;
+    let icon = runtime.tray_icon();
+    let mut applied = {
+        let state = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.added && !state.need_add {
+            state.revision
+        } else {
+            u64::MAX
+        }
+    };
     loop {
-        let (tooltip, need_add, stop, revision) = {
+        let (tooltip, added, need_add, stop, revision) = {
             let mut state = runtime.state.lock().unwrap_or_else(|e| e.into_inner());
             while state.revision == applied && !state.stop {
                 state = runtime.wake.wait(state).unwrap_or_else(|e| e.into_inner());
             }
             (
                 state.tooltip.clone(),
+                state.added,
                 state.need_add,
                 state.stop,
                 state.revision,
@@ -325,6 +381,9 @@ fn icon_loop(runtime: TrayHandle) {
                     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
                 }
                 let _ = &mut nid;
+            }
+            if com_ok {
+                unsafe { CoUninitialize() };
             }
             return;
         }
@@ -344,12 +403,10 @@ fn icon_loop(runtime: TrayHandle) {
                     std::thread::sleep(Duration::from_millis(500));
                     continue;
                 }
-                nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-                let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
                 if let Ok(mut state) = runtime.state.lock() {
+                    state.added = true;
                     state.need_add = false;
                 }
-                added = true;
             } else {
                 let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
             }
@@ -362,7 +419,7 @@ fn base_notify_data(hwnd: Hwnd, icon: HICON) -> NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: hwnd.raw(),
         uID: TRAY_ID,
-        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
         uCallbackMessage: WM_TRAY_CALLBACK,
         hIcon: icon,
         ..Default::default()
@@ -379,30 +436,83 @@ fn copy_wide(buffer: &mut [u16], text: &str) {
     }
 }
 
-/// Loads `assets/icon.ico` (embedded in the exe) through a uniquely named temp
-/// file; `LoadImageW` owns the pixels once it returns. Falls back to the
-/// generic application icon when even that fails.
-fn load_tray_icon() -> HICON {
+/// Picks the PNG frame from `assets/tray.ico` closest to `desired` px and
+/// builds a 32-bit RGBA `HICON` directly in memory (zero `%TEMP%` file writes).
+/// Falls back to the exe's embedded `assets/icon.ico` resource, then the stock
+/// application icon.
+fn load_tray_icon(instance: HINSTANCE) -> HICON {
     const ICON: &[u8] = include_bytes!("../../../assets/tray.ico");
-    let path = std::env::temp_dir().join(format!("maxtokens-tray-{}.ico", std::process::id()));
-    if std::fs::write(&path, ICON).is_ok() {
-        let wide = HSTRING::from(path.to_string_lossy().to_string());
-        unsafe {
-            let loaded = LoadImageW(
-                None,
-                &wide,
-                IMAGE_ICON,
-                GetSystemMetrics(SM_CXSMICON),
-                GetSystemMetrics(SM_CYSMICON),
-                LR_LOADFROMFILE,
-            );
-            let _ = std::fs::remove_file(&path);
-            if let Ok(handle) = loaded {
-                return HICON(handle.0);
+    let cx = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let cy = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
+    if let Some(frame) = select_ico_frame(ICON, cx as u32) {
+        if let Ok(hicon) =
+            unsafe { CreateIconFromResourceEx(frame, true, 0x0003_0000, cx, cy, LR_DEFAULTCOLOR) }
+        {
+            if !hicon.is_invalid() {
+                return hicon;
             }
         }
     }
+    // Fallback 1: the exe's own embedded icon resource (ID 1 from winresource).
+    if let Ok(handle) = unsafe {
+        LoadImageW(
+            Some(instance),
+            PCWSTR(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        )
+    } {
+        let hicon = HICON(handle.0);
+        if !hicon.is_invalid() {
+            return hicon;
+        }
+    }
     unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() }
+}
+
+/// Selects the best matching image slice from an in-memory `.ico` container.
+fn select_ico_frame(ico: &[u8], desired: u32) -> Option<&[u8]> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    if count == 0 || ico.len() < 6 + count * 16 {
+        return None;
+    }
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..count {
+        let off = 6 + i * 16;
+        let raw_w = ico[off] as u32;
+        let w = if raw_w == 0 { 256 } else { raw_w };
+        let size =
+            u32::from_le_bytes([ico[off + 8], ico[off + 9], ico[off + 10], ico[off + 11]]) as usize;
+        let data_off =
+            u32::from_le_bytes([ico[off + 12], ico[off + 13], ico[off + 14], ico[off + 15]])
+                as usize;
+        let Some(slice) = ico.get(data_off..data_off.checked_add(size)?) else {
+            continue;
+        };
+        best = match best {
+            None => Some((w, slice)),
+            Some((bw, bs)) => {
+                // Prefer the smallest frame >= desired; otherwise the largest available.
+                let better = match (w >= desired, bw >= desired) {
+                    (true, false) => true,
+                    (false, true) => false,
+                    (true, true) => w < bw,
+                    (false, false) => w > bw,
+                };
+                if better {
+                    Some((w, slice))
+                } else {
+                    Some((bw, bs))
+                }
+            }
+        };
+    }
+    best.map(|(_, slice)| slice)
 }
 
 static TRAY_RUNTIME: std::sync::OnceLock<TrayHandle> = std::sync::OnceLock::new();

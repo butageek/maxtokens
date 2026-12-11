@@ -98,6 +98,11 @@ impl FlyoutView {
                 AppEvent::FlyoutShown => {
                     self.state.flyout_visible.store(true, Ordering::SeqCst);
                     self.last_countdown = Some(Instant::now());
+                    if let Some(flyout) = self.state.flyout.get() {
+                        if !flyout.is_passive() {
+                            window.activate_window();
+                        }
+                    }
                     dirty = true;
                 }
                 AppEvent::FlyoutHidden => {

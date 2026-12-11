@@ -28,15 +28,18 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Threading::AttachThreadInput;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
-    WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowThreadProcessId, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
+    HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW,
+    SW_SHOWNOACTIVATE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 /// A thread-safe `HWND`: the raw pointer type the `windows` crate uses is not
@@ -301,10 +304,13 @@ pub fn place_window(
     client_w: i32,
     client_h: i32,
     show: bool,
-    _no_activate: bool,
+    no_activate: bool,
 ) {
     let frame = frame_rect(hwnd);
-    let mut flags = SWP_NOACTIVATE;
+    let mut flags = SET_WINDOW_POS_FLAGS(0);
+    if no_activate {
+        flags |= SWP_NOACTIVATE;
+    }
     if show {
         flags |= SWP_SHOWWINDOW;
     }
@@ -318,6 +324,9 @@ pub fn place_window(
             client_h + frame.top + frame.bottom,
             flags,
         );
+        if show && !no_activate {
+            let _ = ShowWindow(hwnd.raw(), SW_SHOW);
+        }
     }
 }
 
@@ -341,9 +350,26 @@ pub fn hide_window(hwnd: Hwnd) {
     }
 }
 
+/// Brings `hwnd` to the foreground reliably even when invoked from a tray
+/// click or a background thread while Explorer or a terminal holds focus.
 pub fn activate(hwnd: Hwnd) {
     unsafe {
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, None)
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd.raw(), None);
+        let attached = fg_tid != 0
+            && target_tid != 0
+            && fg_tid != target_tid
+            && AttachThreadInput(fg_tid, target_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd.raw());
         let _ = SetForegroundWindow(hwnd.raw());
+        if attached {
+            let _ = AttachThreadInput(fg_tid, target_tid, false);
+        }
     }
 }
 

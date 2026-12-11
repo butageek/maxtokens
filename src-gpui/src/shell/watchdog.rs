@@ -141,12 +141,15 @@ fn run(
         let cursor = cursor_pos();
         let panel = window.outer_rect().unwrap_or_default();
         let icon = tray::icon_rect(tray.tray_hwnd());
-        let mut focused = foreground_is(window.hwnd());
+        let focused = foreground_is(window.hwnd());
         if let Some(grace) = focus_grace_until {
-            if now < grace {
-                focused = true;
-            } else {
+            if focused || now >= grace {
                 focus_grace_until = None;
+            } else {
+                // Wait for Windows/GPUI activation to land instead of faking
+                // `focused = true` (which would falsely set `seen_foreground`
+                // and hide the flyout the instant the grace ends).
+                continue;
             }
         }
         let step = flyout.poll(cursor, panel, icon, focused, now);
