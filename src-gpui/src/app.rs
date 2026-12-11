@@ -292,8 +292,11 @@ fn boot(
     let app_tx_for_window = app_tx.clone();
     let opening = cx.open_window(
         WindowOptions {
+            // Keep initial bounds inside the display so `gpui-pre-windows`
+            // never substitutes `display.default_bounds()` into
+            // `initial_placement` (`show: false` keeps the HWND hidden).
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(-10_000.0), px(-10_000.0)),
+                point(px(0.0), px(0.0)),
                 size(px(WIDTH as f32), px(320.0)),
             ))),
             titlebar: Some(TitlebarOptions {

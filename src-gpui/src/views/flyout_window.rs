@@ -128,8 +128,9 @@ impl FlyoutView {
                                 }
                                 flyout.set_alpha(None);
                                 if focus {
+                                    // Match Argus: never call `window.activate_window()`
+                                    // on the flyout (it applies GPUI's `initial_placement`).
                                     flyout.activate();
-                                    window.activate_window();
                                     window.focus(&focus_handle, cx);
                                 }
                                 window.refresh();
@@ -137,7 +138,7 @@ impl FlyoutView {
                         })
                         .detach();
                     } else if focus {
-                        window.activate_window();
+                        flyout.activate();
                         window.focus(&self.focus, cx);
                     }
                 }
@@ -155,7 +156,6 @@ impl FlyoutView {
                 if let Some(flyout) = self.state.flyout.get() {
                     flyout.activate();
                 }
-                window.activate_window();
                 window.focus(&self.focus, cx);
             }
             AppEvent::OpenSettings => self.open_settings(cx),
