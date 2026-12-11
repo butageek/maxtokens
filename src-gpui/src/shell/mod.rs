@@ -1,12 +1,11 @@
-//! Native Windows shell helpers: window styles, DWM, monitor/DPI queries and
-//! small conversions around the `windows` crate. No GPUI views here.
+//! Native Windows shell helpers: window styles, DWM, monitor/DPI queries,
+//! optional `--debug` diagnostics and small conversions around the `windows`
+//! crate. No GPUI views here.
 //!
-//! The flyout is a GPUI window (GPUI owns the swap chain and input), but it
-//! must behave like a tray flyout: a tool window that takes no taskbar slot,
-//! topmost, non-activating on hover, rounded by DWM, shown over the tray icon
-//! on the icon monitor's work area, and faded in without a white flash. That
-//! is all Win32 work, kept here so `flyout.rs` can be read as the native half
-//! of the story.
+//! All mutating Win32 window operations (`set_alpha`, `place_window`,
+//! `hide_window`, `activate`) are called on GPUI's main UI thread, matching
+//! `Ray-lea/Argus`'s `shell/flyout.rs` pattern so cross-thread `SetWindowPos`
+//! can never deadlock or stall fades.
 
 pub mod flyout;
 #[cfg_attr(debug_assertions, allow(dead_code))]
@@ -15,6 +14,10 @@ pub mod tray;
 pub mod watchdog;
 
 use std::ffi::c_void;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use gpui_kit::Window;
 use maxtokens_logic::flyout::Rect;
@@ -28,23 +31,67 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::Threading::AttachThreadInput;
+use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowThreadProcessId, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE,
-    HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW,
-    SW_SHOWNOACTIVATE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+    WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
+static DEBUG_ENABLED: AtomicBool = AtomicBool::new(false);
+static DEBUG_FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+
+/// Enables diagnostic logging for `--debug` / `MAXTOKENS_DEBUG=1`: attaches to
+/// the parent terminal console (when launched from PowerShell/cmd) and also
+/// opens `%LOCALAPPDATA%\MaxTokens\debug.log`.
+pub fn enable_debug_logging() {
+    DEBUG_ENABLED.store(true, Ordering::SeqCst);
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("MaxTokens");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("debug.log");
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        *DEBUG_FILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    }
+}
+
+/// Logs one timestamped diagnostic line when `--debug` / `MAXTOKENS_DEBUG=1` is active.
+pub fn diag(message: &str) {
+    if !DEBUG_ENABLED.load(Ordering::Relaxed) {
+        return;
+    }
+    let line = format!(
+        "[{} pid={}] {message}",
+        chrono::Local::now().format("%H:%M:%S%.3f"),
+        std::process::id()
+    );
+    eprintln!("{line}");
+    if let Ok(mut guard) = DEBUG_FILE.lock() {
+        if let Some(file) = guard.as_mut() {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+}
+
 /// A thread-safe `HWND`: the raw pointer type the `windows` crate uses is not
-/// `Send`, but every Win32 call here is made on the owning thread or is legal
-/// cross-thread (posting messages, `GetWindowRect`, ...).
+/// `Send`, so we store the numeric handle. Mutating Win32 window calls are
+/// still kept on GPUI's UI thread; read-only queries (`GetWindowRect`,
+/// `GetForegroundWindow`, `Shell_NotifyIconGetRect`) are safe cross-thread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Hwnd(isize);
 
@@ -52,10 +99,6 @@ unsafe impl Send for Hwnd {}
 unsafe impl Sync for Hwnd {}
 
 impl Hwnd {
-    pub fn from_raw(hwnd: HWND) -> Hwnd {
-        Hwnd(hwnd.0 as isize)
-    }
-
     pub fn raw(self) -> HWND {
         HWND(self.0 as *mut c_void)
     }
@@ -65,8 +108,7 @@ impl Hwnd {
     }
 }
 
-/// The HWND behind a GPUI window, if the platform exposes one (Windows always
-/// does; the Linux test backend does not).
+/// The HWND behind a GPUI window.
 pub fn hwnd_of(window: &Window) -> Option<Hwnd> {
     let handle = raw_window_handle::HasWindowHandle::window_handle(window).ok()?;
     match handle.as_raw() {
@@ -119,8 +161,7 @@ pub fn scale_at(x: i32, y: i32) -> f64 {
 }
 
 /// How far the client area sits inside the window's outer rect: the invisible
-/// resize border / DWM shadow a borderless window still has. `place()` needs
-/// left/top; sizing needs all four.
+/// resize border / DWM shadow a borderless window still has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FrameRect {
     pub left: i32,
@@ -184,7 +225,7 @@ pub fn foreground_is(hwnd: Hwnd) -> bool {
 }
 
 /// Adds the tool-window / topmost / layered bits the flyout needs. `WS_EX_LAYERED`
-/// starts enabled at alpha 0 so the very first show is black-free.
+/// starts enabled at alpha 0 so the very first show is flash-free.
 pub fn style_flyout(hwnd: Hwnd) {
     unsafe {
         let current = GetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE);
@@ -206,12 +247,11 @@ pub fn style_flyout(hwnd: Hwnd) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
     }
-    set_alpha(hwnd, 0);
+    set_alpha(hwnd, Some(0));
     round_corners(hwnd);
 }
 
-/// DWM rounds the flyout on Windows 11; on Windows 10 the call fails harmlessly
-/// and the page's own rounded surface still looks right.
+/// DWM rounds the flyout on Windows 11; on Windows 10 the call fails harmlessly.
 pub fn round_corners(hwnd: Hwnd) {
     unsafe {
         let preference = DWMWCP_ROUND;
@@ -237,41 +277,23 @@ pub fn set_titlebar_theme(hwnd: Hwnd, dark: bool) {
     }
 }
 
-/// Sets the whole-window alpha while `WS_EX_LAYERED` is on. Callers fade in
-/// from 0 and clear the layered style once opaque.
-pub fn set_alpha(hwnd: Hwnd, alpha: u8) {
+/// Makes the window translucent to `Some(alpha)` (0–255), or opaque without
+/// `WS_EX_LAYERED` when `None` (exact Argus `set_alpha_raw` pattern).
+pub fn set_alpha(hwnd: Hwnd, alpha: Option<u8>) {
     unsafe {
-        let _ = SetLayeredWindowAttributes(hwnd.raw(), COLORREF(0), alpha, LWA_ALPHA);
-    }
-}
-
-pub fn add_layered(hwnd: Hwnd) {
-    unsafe {
-        let current = GetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE);
-        let wanted = current | (WS_EX_LAYERED.0 as isize);
-        if wanted != current {
-            SetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE, wanted);
-        }
-    }
-}
-
-/// Drops `WS_EX_LAYERED` (DWM's normal composition path is cheaper and lets
-/// the DirectComposition swap chain present without an alpha blend).
-pub fn clear_layered(hwnd: Hwnd) {
-    unsafe {
-        let current = GetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE);
-        let wanted = current & !(WS_EX_LAYERED.0 as isize);
-        if wanted != current {
-            SetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE, wanted);
-            let _ = SetWindowPos(
-                hwnd.raw(),
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED,
-            );
+        let style = GetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE);
+        let layered = style & (WS_EX_LAYERED.0 as isize) != 0;
+        match alpha {
+            Some(alpha) => {
+                if !layered {
+                    SetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE, style | (WS_EX_LAYERED.0 as isize));
+                }
+                let _ = SetLayeredWindowAttributes(hwnd.raw(), COLORREF(0), alpha, LWA_ALPHA);
+            }
+            None if layered => {
+                SetWindowLongPtrW(hwnd.raw(), GWL_EXSTYLE, style & !(WS_EX_LAYERED.0 as isize));
+            }
+            None => {}
         }
     }
 }
@@ -292,25 +314,13 @@ pub fn move_window(hwnd: Hwnd, x: i32, y: i32) {
     }
 }
 
-/// Moves the window's *outer* rect to `(x, y)` (what
-/// `flyout::place` returns) and gives its client area `(client_w, client_h)`
-/// physical pixels, optionally showing the window. The frame is added back to
-/// the size so the client area, not the shadow, is what the placement maths
-/// sized.
-pub fn place_window(
-    hwnd: Hwnd,
-    x: i32,
-    y: i32,
-    client_w: i32,
-    client_h: i32,
-    show: bool,
-    no_activate: bool,
-) {
+/// Moves the window's *outer* rect to `(x, y)` and gives its client area
+/// `(client_w, client_h)` physical pixels, showing without activation (Argus
+/// `shell/flyout.rs::place` pattern: always `SWP_NOACTIVATE | SWP_SHOWWINDOW`
+/// on the UI thread; activation follows once painted).
+pub fn place_window(hwnd: Hwnd, x: i32, y: i32, client_w: i32, client_h: i32, show: bool) {
     let frame = frame_rect(hwnd);
-    let mut flags = SET_WINDOW_POS_FLAGS(0);
-    if no_activate {
-        flags |= SWP_NOACTIVATE;
-    }
+    let mut flags = SWP_NOACTIVATE;
     if show {
         flags |= SWP_SHOWWINDOW;
     }
@@ -324,9 +334,6 @@ pub fn place_window(
             client_h + frame.top + frame.bottom,
             flags,
         );
-        if show && !no_activate {
-            let _ = ShowWindow(hwnd.raw(), SW_SHOW);
-        }
     }
 }
 
@@ -350,26 +357,10 @@ pub fn hide_window(hwnd: Hwnd) {
     }
 }
 
-/// Brings `hwnd` to the foreground reliably even when invoked from a tray
-/// click or a background thread while Explorer or a terminal holds focus.
+/// Brings `hwnd` to the foreground (called on GPUI's UI thread).
 pub fn activate(hwnd: Hwnd) {
     unsafe {
-        let fg = GetForegroundWindow();
-        let fg_tid = if !fg.is_invalid() {
-            GetWindowThreadProcessId(fg, None)
-        } else {
-            0
-        };
-        let target_tid = GetWindowThreadProcessId(hwnd.raw(), None);
-        let attached = fg_tid != 0
-            && target_tid != 0
-            && fg_tid != target_tid
-            && AttachThreadInput(fg_tid, target_tid, true).as_bool();
-        let _ = BringWindowToTop(hwnd.raw());
         let _ = SetForegroundWindow(hwnd.raw());
-        if attached {
-            let _ = AttachThreadInput(fg_tid, target_tid, false);
-        }
     }
 }
 

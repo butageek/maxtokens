@@ -1,16 +1,13 @@
 //! GPUI application boot and the shared state every view reads.
 //!
-//! There is one `Entity` per window, but no per-window data: both views take an
-//! `Arc<AppState>` and render from it. Polling stays in `usage-core`'s
-//! `Scheduler` (its own threads); the 250 ms UI tick only notices changes and
-//! marks the visible flyout dirty. That keeps the countdown freeze — a hidden
-//! flyout is not re-rendered — without an IPC layer, a WebView bridge or a
-//! second copy of the readings.
-//!
-//! Thread story: the tray and the watchdog own their native windows and send
-//! [`AppEvent`]s through a `std::sync::mpsc` channel; the views' ticks drain
-//! it. Network work (`Host::test_key`, credential-store writes, update checks)
-//! runs on GPUI's background executor, never on the frame thread.
+//! Architecture follows `Ray-lea/Argus`:
+//! * One pre-warmed hidden GPUI flyout window (`WindowKind::PopUp`), whose
+//!   `HWND` also owns the native Win32 tray icon via `SetWindowSubclass`.
+//! * All mutating Win32 flyout calls (`place`, `set_alpha`, `activate`, `hide`)
+//!   run exclusively on GPUI's main UI thread in `FlyoutView`, woken in < 1 ms
+//!   via `async-channel`.
+//! * Polling stays in `usage-core`'s `Scheduler` threads; the 1 s reset
+//!   countdown only notifies while the flyout is visible.
 
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,36 +24,38 @@ use usage_core::keystore::{self, CredentialStore, KeyInfo};
 
 use crate::shell;
 use crate::shell::flyout::FlyoutWindow;
-use crate::shell::tray::{self, TrayHandle};
+use crate::shell::single_instance::FLYOUT_TITLE;
+use crate::shell::tray::{TrayHandle, TrayRuntime};
 use crate::shell::watchdog::{self, WatchdogEvent};
 use crate::theme;
 use crate::views::flyout_window::FlyoutView;
 
-/// Cross-thread wake-ups from the tray and the watchdog.
+/// Cross-thread wake-ups from the tray, watchdog, and single-instance handover,
+/// handled exclusively on GPUI's main UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEvent {
-    OpenFlyout,
+    ShowFlyout { focus: bool },
+    HideFlyout,
+    PinFlyout,
     OpenSettings,
     CheckUpdates,
     InstallUpdate,
     ReleasesPage,
     Quit,
-    FlyoutShown,
-    FlyoutHidden,
 }
 
 /// Everything below the views. Cheap to clone through `Arc`.
 pub struct AppState {
     pub host: Arc<Host>,
     pub updates: Arc<Updater>,
-    pub tray: TrayHandle,
+    pub tray: OnceLock<TrayHandle>,
     pub watchdog_tx: Sender<WatchdogEvent>,
     prefs: Mutex<Prefs>,
     prefs_revision: AtomicU64,
     keys: Mutex<Vec<KeyInfo>>,
     keys_error: Mutex<Option<String>>,
     keys_revision: AtomicU64,
-    events: Mutex<Receiver<AppEvent>>,
+    pub events_rx: async_channel::Receiver<AppEvent>,
     pub flyout: OnceLock<Arc<FlyoutWindow>>,
     pub flyout_visible: AtomicBool,
     pub settings_window: Mutex<Option<AnyWindowHandle>>,
@@ -69,9 +68,8 @@ impl AppState {
     fn new(
         host: Arc<Host>,
         updates: Arc<Updater>,
-        tray: TrayHandle,
         watchdog_tx: Sender<WatchdogEvent>,
-        events: Receiver<AppEvent>,
+        events_rx: async_channel::Receiver<AppEvent>,
     ) -> Arc<AppState> {
         let prefs = Prefs::load();
         let (keys, keys_error) = match keystore::infos(host.keys()) {
@@ -81,14 +79,14 @@ impl AppState {
         Arc::new(AppState {
             host,
             updates,
-            tray,
+            tray: OnceLock::new(),
             watchdog_tx,
             prefs: Mutex::new(prefs),
             prefs_revision: AtomicU64::new(0),
             keys: Mutex::new(keys),
             keys_error: Mutex::new(keys_error),
             keys_revision: AtomicU64::new(0),
-            events: Mutex::new(events),
+            events_rx,
             flyout: OnceLock::new(),
             flyout_visible: AtomicBool::new(false),
             settings_window: Mutex::new(None),
@@ -120,8 +118,7 @@ impl AppState {
         self.set_prefs(prefs);
     }
 
-    /// Persists the current in-memory preferences (window geometry changes are
-    /// cheap and must not rewrite the file on every frame).
+    /// Persists the current in-memory preferences.
     pub fn flush_prefs(&self) {
         if let Err(e) = self.prefs().save() {
             eprintln!("maxtokens: cannot save settings.json: {e}");
@@ -158,11 +155,6 @@ impl AppState {
         self.keys_revision.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub fn try_recv_event(&self) -> Option<AppEvent> {
-        let receiver = self.events.lock().unwrap_or_else(|e| e.into_inner());
-        receiver.try_recv().ok()
-    }
-
     pub fn dismiss_flyout(&self) {
         let _ = self.watchdog_tx.send(WatchdogEvent::Dismiss);
     }
@@ -183,6 +175,9 @@ impl AppState {
 
     /// Reads the scheduler and updates the tray tooltip if the text moved.
     pub fn sync_tooltip(&self) {
+        let Some(tray) = self.tray.get() else {
+            return;
+        };
         let tip = host::tooltip(&self.host.readings(), self.host.startup_error.as_deref());
         {
             let mut last = self.last_tooltip.lock().unwrap_or_else(|e| e.into_inner());
@@ -191,7 +186,7 @@ impl AppState {
             }
             *last = tip.clone();
         }
-        self.tray.set_tooltip(tip);
+        tray.set_tooltip(tip);
     }
 
     /// Applies the component theme when the resolved light/dark mode changes.
@@ -231,22 +226,23 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// The whole app: tray threads, then the GPUI loop, then the tray icon is
-/// removed on the way out.
-pub fn run() -> Result<(), String> {
+/// The whole app: GPUI loop (which attaches the tray to the pre-warmed flyout
+/// HWND), then removes the tray icon on the way out.
+pub fn run(force_open: bool) -> Result<(), String> {
     let host = Arc::new(Host::start(Arc::new(CredentialStore)));
     let updates = Arc::new(Updater::default());
-    let (app_tx, app_rx) = mpsc::channel::<AppEvent>();
+    let (app_tx, app_rx) = async_channel::unbounded::<AppEvent>();
     let (watchdog_tx, watchdog_rx) = mpsc::channel::<WatchdogEvent>();
-    let tray = tray::start(app_tx.clone(), watchdog_tx.clone(), Arc::clone(&updates))?;
-    let state = AppState::new(host, updates, Arc::clone(&tray), watchdog_tx, app_rx);
+    let state = AppState::new(host, updates, watchdog_tx, app_rx);
 
     // GPUI's default DirectComposition presentation sets
     // WS_EX_NOREDIRECTIONBITMAP on created windows; that is incompatible with
-    // the WS_EX_LAYERED alpha the flyout uses for its no-flash reveal. The
-    // classic DXGI swap chain is the path a layered GPUI window needs, and a
-    // tray app has no heavy GPU workload that would miss DirectComposition.
+    // the WS_EX_LAYERED alpha the flyout uses for its no-flash reveal.
     std::env::set_var("GPUI_DISABLE_DIRECT_COMPOSITION", "1");
+    shell::diag(&format!(
+        "app::run entering GPUI loop (first_run={}, force_open={force_open})",
+        state.first_run()
+    ));
 
     gpui_kit::application().with_assets(AppAssets).run({
         let state = Arc::clone(&state);
@@ -256,11 +252,14 @@ pub fn run() -> Result<(), String> {
             let dark = theme::resolved_is_dark(state.prefs().theme, appearance);
             state.dark.store(dark, Ordering::SeqCst);
             theme::apply_component_theme(cx, dark);
-            boot(cx, Arc::clone(&state), app_tx, watchdog_rx);
+            boot(cx, Arc::clone(&state), app_tx, watchdog_rx, force_open);
         }
     });
 
-    tray.shutdown();
+    shell::diag("app::run GPUI loop exited; shutting down tray");
+    if let Some(tray) = state.tray.get() {
+        tray.shutdown(Duration::from_millis(200));
+    }
     state.flush_prefs();
     Ok(())
 }
@@ -268,11 +267,12 @@ pub fn run() -> Result<(), String> {
 fn boot(
     cx: &mut App,
     state: Arc<AppState>,
-    app_tx: Sender<AppEvent>,
+    app_tx: async_channel::Sender<AppEvent>,
     watchdog_rx: Receiver<WatchdogEvent>,
+    force_open: bool,
 ) {
     // The settings window is created lazily; a closed window must not leave a
-    // stale handle behind (the next open would only re-focus air).
+    // stale handle behind.
     let state_for_closed = Arc::clone(&state);
     let closed = cx.on_window_closed(move |_cx, window_id| {
         let mut slot = state_for_closed
@@ -289,7 +289,6 @@ fn boot(
     std::mem::forget(closed);
 
     let state_for_window = Arc::clone(&state);
-    let tray_for_window = Arc::clone(&state.tray);
     let app_tx_for_window = app_tx.clone();
     let opening = cx.open_window(
         WindowOptions {
@@ -298,7 +297,7 @@ fn boot(
                 size(px(WIDTH as f32), px(320.0)),
             ))),
             titlebar: Some(TitlebarOptions {
-                title: Some("MaxTokens".into()),
+                title: Some(FLYOUT_TITLE.into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
@@ -313,35 +312,50 @@ fn boot(
         },
         move |window, cx| {
             let hwnd = shell::hwnd_of(window).expect("Windows gives every GPUI window a HWND");
-            let flyout = FlyoutWindow::attach(hwnd, tray_for_window.clone());
-            let _ = state_for_window.flyout.set(Arc::clone(&flyout));
-            watchdog::start(
-                flyout,
-                Arc::clone(&state_for_window.tray),
-                app_tx_for_window,
-                watchdog_rx,
+            let tray = TrayRuntime::attach(
+                hwnd,
+                app_tx_for_window.clone(),
+                state_for_window.watchdog_tx.clone(),
+                Arc::clone(&state_for_window.updates),
             );
+            let _ = state_for_window.tray.set(Arc::clone(&tray));
+            let flyout = FlyoutWindow::attach(
+                hwnd,
+                Arc::clone(&tray),
+                app_tx_for_window.clone(),
+                state_for_window.watchdog_tx.clone(),
+            );
+            let _ = state_for_window.flyout.set(Arc::clone(&flyout));
+            watchdog::start(flyout, tray, app_tx_for_window, watchdog_rx);
+            state_for_window.sync_tooltip();
             cx.new(|cx| FlyoutView::new(state_for_window, window, cx))
         },
     );
+
     let state_for_open = Arc::clone(&state);
-    cx.spawn(async move |cx| {
-        match opening.await {
-            Ok(_handle) => {
-                // First run (no key anywhere): show the empty state once the
-                // tray icon has had time to appear.
-                if state_for_open.first_run() {
-                    let state = Arc::clone(&state_for_open);
-                    cx.spawn(async move |cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(700))
-                            .await;
-                        state.open_flyout();
-                    })
-                    .detach();
-                }
+    cx.spawn(async move |cx| match opening.await {
+        Ok(_handle) => {
+            let first_run = state_for_open.first_run();
+            shell::diag(&format!(
+                "boot: flyout window created (first_run={first_run}, force_open={force_open})"
+            ));
+            if force_open || first_run {
+                let delay = if force_open {
+                    Duration::from_millis(150)
+                } else {
+                    Duration::from_millis(700)
+                };
+                let state = Arc::clone(&state_for_open);
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(delay).await;
+                    state.open_flyout();
+                })
+                .detach();
             }
-            Err(e) => eprintln!("maxtokens: cannot create the flyout window: {e}"),
+        }
+        Err(e) => {
+            shell::diag(&format!("boot: cannot create flyout window: {e}"));
+            eprintln!("maxtokens: cannot create the flyout window: {e}");
         }
     })
     .detach();
@@ -355,6 +369,4 @@ fn boot(
         })
         .detach();
     }
-
-    state.sync_tooltip();
 }

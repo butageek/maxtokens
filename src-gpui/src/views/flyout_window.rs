@@ -1,11 +1,7 @@
-//! The pre-warmed flyout window's view: shared state, the 250 ms tick that
-//! notices events / preferences / new readings, and the flyout surface.
-//!
-//! The window itself is created once (hidden) by `app::boot` and never
-//! destroyed; showing/hiding is Win32 (`shell::flyout`). This view only draws
-//! and measures itself: `on_prepaint` reports the content height and the shell
-//! resizes the client area, so the flyout always fits its content with no
-//! scrollbars unless the monitor's work area is smaller.
+//! The pre-warmed flyout window's view: shared state, immediate UI-thread
+//! handling of tray/watchdog `AppEvent`s (including placement, alpha fade, and
+//! activation — zero cross-thread `SetWindowPos`), plus the 250 ms tick that
+//! notices preferences / readings / 1 s countdowns while visible.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -37,6 +33,7 @@ pub struct FlyoutView {
     seen_keys: u64,
     seen_updates: u64,
     last_countdown: Option<Instant>,
+    _events: Task<()>,
     _tick: Task<()>,
     _visibility: Subscription,
 }
@@ -45,6 +42,21 @@ impl FlyoutView {
     pub fn new(state: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let scroll = ScrollHandle::new();
+
+        // Immediate UI-thread event dispatcher (wakes in < 1 ms on tray clicks,
+        // hover opens, Esc/dismiss, Settings open, or --quit).
+        let rx = state.events_rx.clone();
+        let events = cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                let alive = this
+                    .update_in(cx, |this, window, cx| this.handle_event(event, window, cx))
+                    .is_ok();
+                if !alive {
+                    break;
+                }
+            }
+        });
+
         let tick = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(250))
@@ -56,15 +68,11 @@ impl FlyoutView {
                 break;
             }
         });
-        // The platform reports WM_SHOWWINDOW/HIDE through this observer. It
-        // renders the first frame the moment the Win32 show happens, rather
-        // than waiting for the 250 ms tick — the pre-warm's point.
+
         let this = cx.entity().downgrade();
         let focus_for_visibility = focus.clone();
         let visibility = window.observe_window_visibility(move |visibility, window, cx| {
             if visibility.is_visible() {
-                // The root owns Esc. This is GPUI focus, not Win32 activation:
-                // a hover-opened passive window stays no-activate.
                 window.focus(&focus_for_visibility, cx);
                 let _ = this.update(cx, |view, cx| {
                     view.last_countdown = Some(Instant::now());
@@ -72,6 +80,7 @@ impl FlyoutView {
                 });
             }
         });
+
         Self {
             state,
             focus,
@@ -83,54 +92,98 @@ impl FlyoutView {
             seen_keys: u64::MAX,
             seen_updates: u64::MAX,
             last_countdown: None,
+            _events: events,
             _tick: tick,
             _visibility: visibility,
         }
     }
 
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut dirty = false;
-        for _ in 0..64 {
-            let Some(event) = self.state.try_recv_event() else {
-                break;
-            };
-            match event {
-                AppEvent::FlyoutShown => {
-                    self.state.flyout_visible.store(true, Ordering::SeqCst);
-                    self.last_countdown = Some(Instant::now());
-                    if let Some(flyout) = self.state.flyout.get() {
-                        if !flyout.is_passive() {
-                            window.activate_window();
-                        }
+    fn handle_event(&mut self, event: AppEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            AppEvent::ShowFlyout { focus } => {
+                self.state.flyout_visible.store(true, Ordering::SeqCst);
+                self.last_countdown = Some(Instant::now());
+                if let Some(flyout) = self.state.flyout.get().cloned() {
+                    if let Some(fade_gen) = flyout.show_transparent(focus) {
+                        window.bounds_changed(cx);
+                        window.refresh();
+                        let focus_handle = self.focus.clone();
+                        cx.spawn_in(window, async move |_this, cx| {
+                            // Let GPUI paint the first frame at alpha 0, then
+                            // fade in on the UI thread (Argus pattern).
+                            for step in 1..=6u16 {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(16))
+                                    .await;
+                                if flyout.fade_gen() != fade_gen {
+                                    return;
+                                }
+                                let alpha = (step * 255 / 6) as u8;
+                                let _ = cx.update(|_window, _cx| {
+                                    if flyout.fade_gen() == fade_gen {
+                                        flyout.set_alpha(Some(alpha));
+                                    }
+                                });
+                            }
+                            let _ = cx.update(|window, cx| {
+                                if flyout.fade_gen() != fade_gen {
+                                    return;
+                                }
+                                flyout.set_alpha(None);
+                                if focus {
+                                    flyout.activate();
+                                    window.activate_window();
+                                    window.focus(&focus_handle, cx);
+                                }
+                                window.refresh();
+                            });
+                        })
+                        .detach();
+                    } else if focus {
+                        window.activate_window();
+                        window.focus(&self.focus, cx);
                     }
-                    dirty = true;
                 }
-                AppEvent::FlyoutHidden => {
-                    self.state.flyout_visible.store(false, Ordering::SeqCst);
-                    self.hovered = None;
-                    self.state.flush_prefs();
+                cx.notify();
+            }
+            AppEvent::HideFlyout => {
+                self.state.flyout_visible.store(false, Ordering::SeqCst);
+                self.hovered = None;
+                if let Some(flyout) = self.state.flyout.get() {
+                    flyout.hide();
+                    window.bounds_changed(cx);
                 }
-                AppEvent::OpenFlyout => self.state.open_flyout(),
-                AppEvent::OpenSettings => self.open_settings(cx),
-                AppEvent::CheckUpdates => update::check_in_background(&self.state.updates),
-                AppEvent::InstallUpdate => {
-                    if let Err(e) = update::install_in_background(&self.state.updates) {
-                        eprintln!("maxtokens: cannot install the update: {e}");
-                    }
+                self.state.flush_prefs();
+            }
+            AppEvent::PinFlyout => {
+                if let Some(flyout) = self.state.flyout.get() {
+                    flyout.activate();
                 }
-                AppEvent::ReleasesPage => {
-                    if let Err(e) = shell::open_url(update::RELEASES_URL) {
-                        eprintln!("maxtokens: cannot open the releases page: {e}");
-                    }
-                }
-                AppEvent::Quit => {
-                    self.state.flush_prefs();
-                    cx.quit();
-                    return;
+                window.activate_window();
+                window.focus(&self.focus, cx);
+            }
+            AppEvent::OpenSettings => self.open_settings(cx),
+            AppEvent::CheckUpdates => update::check_in_background(&self.state.updates),
+            AppEvent::InstallUpdate => {
+                if let Err(e) = update::install_in_background(&self.state.updates) {
+                    eprintln!("maxtokens: cannot install the update: {e}");
                 }
             }
+            AppEvent::ReleasesPage => {
+                if let Err(e) = shell::open_url(update::RELEASES_URL) {
+                    eprintln!("maxtokens: cannot open the releases page: {e}");
+                }
+            }
+            AppEvent::Quit => {
+                shell::diag("FlyoutView: handling AppEvent::Quit");
+                self.state.flush_prefs();
+                cx.quit();
+            }
         }
+    }
 
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut dirty = false;
         let prefs = self.state.prefs_revision();
         if prefs != self.seen_prefs {
             self.seen_prefs = prefs;
@@ -271,12 +324,15 @@ impl Render for FlyoutView {
             .border_color(rgba(palette.stroke))
             .rounded(px(12.0))
             .overflow_hidden()
-            .on_prepaint(move |bounds, _window, cx| {
+            .on_prepaint(move |bounds, window, cx| {
                 let height = f64::from(bounds.size.height);
                 if let Some(flyout) = state_for_measure.flyout.get().cloned() {
-                    // Deferred: resizing a Win32 window from inside prepaint
-                    // would feed WM_SIZE back into the frame being measured.
-                    cx.defer(move |_| flyout.set_content_height(height));
+                    // Deferred on the UI thread: resize and tell GPUI bounds changed.
+                    window.defer(cx, move |window, cx| {
+                        if flyout.set_content_height(height) {
+                            window.bounds_changed(cx);
+                        }
+                    });
                 }
             })
             .child(
@@ -309,10 +365,6 @@ impl Render for FlyoutView {
             })
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 pin_state.pin_flyout();
-                if let Some(flyout) = pin_state.flyout.get() {
-                    flyout.set_passive(false);
-                    crate::shell::activate(flyout.hwnd());
-                }
                 let focus = focus.clone();
                 window.focus(&focus, cx);
             })

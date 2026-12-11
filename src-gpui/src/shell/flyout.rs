@@ -1,70 +1,81 @@
-//! The pre-warmed GPUI flyout window, performed in Win32.
+//! The pre-warmed GPUI flyout window, performed on GPUI's UI thread (matching
+//! `Ray-lea/Argus`'s `shell/flyout.rs` + `shell/main_wndproc.rs`).
 //!
-//! GPUI owns the swap chain, the scene and input; this module owns the parts a
-//! tray flyout needs from Windows: a tool window that never takes a taskbar
-//! slot, DWM rounded corners, a layered alpha fade so the first frame is never
-//! a white flash, `WM_MOUSEACTIVATE -> MA_NOACTIVATE` while hover-open (so the
-//! app the user is working in keeps focus), and placement over the tray icon
-//! from `maxtokens_logic::flyout::place` including the invisible frame and the
-//! monitor's fractional DPI.
+//! One `SetWindowSubclass` on GPUI's flyout HWND handles:
+//! * `WM_MOUSEACTIVATE` -> `MA_NOACTIVATE` while passive (hover-opened);
+//! * `TRAY_MESSAGE` -> tray hover, left-click toggle, right-click menu;
+//! * `TaskbarCreated` -> recreate the tray icon when Explorer restarts;
+//! * `WM_MAXTOKENS_OPEN` / `WM_MAXTOKENS_QUIT` -> single-instance handover.
 //!
-//! The window is created once, hidden, and kept alive: showing it is a
-//! `SetWindowPos` and an alpha fade, not a window construction.
+//! All mutating Win32 window calls (`place_and_show`, `hide`, `set_alpha`,
+//! `activate`, `set_content_height`) run on GPUI's UI thread — never from the
+//! background watchdog thread.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use maxtokens_logic::flyout::{fit_height, physical, place, GAP, WIDTH};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, WM_MOUSEACTIVATE,
+    WM_NCDESTROY,
 };
 
-use crate::shell::tray::{self, TrayHandle};
+use crate::app::AppEvent;
+use crate::shell::single_instance::{WM_MAXTOKENS_OPEN, WM_MAXTOKENS_QUIT};
+use crate::shell::tray::{taskbar_created_message, TrayHandle, TRAY_MESSAGE};
+use crate::shell::watchdog::WatchdogEvent;
 use crate::shell::{
-    activate, add_layered, clear_layered, frame_rect, hide_window, place_window, round_corners,
-    scale_at, set_alpha, style_flyout, window_rect, work_area_at, Hwnd,
+    activate, diag, frame_rect, hide_window, move_window, place_window, round_corners, scale_at,
+    set_alpha, style_flyout, window_rect, work_area_at, Hwnd,
 };
 
 const SUBCLASS_ID: usize = 0x4d58_5453; // "MXTS"
 
-/// The native half of the flyout.
+/// Native state attached to GPUI's pre-warmed flyout HWND.
 pub struct FlyoutWindow {
     hwnd: Hwnd,
     tray: TrayHandle,
-    /// Current client height in logical pixels (the views measured it).
+    app_tx: async_channel::Sender<AppEvent>,
+    watchdog_tx: Sender<WatchdogEvent>,
+    /// Current client height in logical pixels (measured by `FlyoutView`).
     height: Mutex<f64>,
     visible: AtomicBool,
     /// Hover-opened: `WM_MOUSEACTIVATE` must return `MA_NOACTIVATE`.
     passive: AtomicBool,
-    /// Monotonic generation cancelling any in-flight `fade_in` thread when
-    /// the flyout hides or shows again within the 120 ms fade window.
-    fade_gen: Arc<AtomicU64>,
+    /// Generation counter cancelling any in-flight UI-thread fade task.
+    fade_gen: AtomicU64,
 }
 
 impl FlyoutWindow {
-    /// Styles the freshly created hidden GPUI window and installs the
-    /// non-activating subclass. The window must already exist.
-    pub fn attach(hwnd: Hwnd, tray: TrayHandle) -> Arc<FlyoutWindow> {
+    /// Styles the freshly created hidden GPUI window and installs the subclass
+    /// handling passive activation, tray callbacks, `TaskbarCreated`, and
+    /// single-instance handover. Must be called on GPUI's UI thread.
+    pub fn attach(
+        hwnd: Hwnd,
+        tray: TrayHandle,
+        app_tx: async_channel::Sender<AppEvent>,
+        watchdog_tx: Sender<WatchdogEvent>,
+    ) -> Arc<FlyoutWindow> {
         style_flyout(hwnd);
         round_corners(hwnd);
         let flyout = Arc::new(FlyoutWindow {
             hwnd,
             tray,
+            app_tx,
+            watchdog_tx,
             height: Mutex::new(320.0),
             visible: AtomicBool::new(false),
             passive: AtomicBool::new(true),
-            fade_gen: Arc::new(AtomicU64::new(0)),
+            fade_gen: AtomicU64::new(0),
         });
-        // The subclass data points at the value inside a deliberately leaked
-        // `Arc`: Windows keeps the pointer until the HWND is gone, which is
-        // later than any Rust field here. Leaking the strong count keeps the
-        // value alive for exactly that long.
         let raw = Arc::into_raw(Arc::clone(&flyout)) as usize;
         unsafe {
             let _ = SetWindowSubclass(hwnd.raw(), Some(flyout_subclass), SUBCLASS_ID, raw);
         }
+        diag(&format!("flyout::attach hwnd={:?}", hwnd.raw()));
         flyout
     }
 
@@ -80,6 +91,14 @@ impl FlyoutWindow {
         self.passive.load(Ordering::SeqCst)
     }
 
+    pub fn next_fade_gen(&self) -> u64 {
+        self.fade_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    }
+
+    pub fn fade_gen(&self) -> u64 {
+        self.fade_gen.load(Ordering::SeqCst)
+    }
+
     fn scale_and_icon(
         &self,
     ) -> (
@@ -87,7 +106,7 @@ impl FlyoutWindow {
         maxtokens_logic::flyout::Rect,
         f64,
     ) {
-        let icon = tray::icon_rect(self.tray.tray_hwnd());
+        let icon = self.tray.icon_rect();
         let (x, y) = icon.map(|r| (r.center_x(), r.center_y())).unwrap_or((0, 0));
         let scale = scale_at(x, y);
         let work = work_area_at(x, y).unwrap_or(maxtokens_logic::flyout::Rect {
@@ -107,22 +126,20 @@ impl FlyoutWindow {
         *self.height.lock().unwrap_or_else(|e| e.into_inner()) = height;
     }
 
-    /// The views measured themselves: clamp to the icon monitor's work area and
-    /// resize (and re-place) the hidden or shown window.
-    pub fn set_content_height(&self, requested: f64) {
+    /// Called on GPUI's UI thread when `FlyoutView` measures its height.
+    /// Returns `true` when the visible window was actually resized.
+    pub fn set_content_height(&self, requested: f64) -> bool {
         if !requested.is_finite() || requested <= 0.0 {
-            return;
+            return false;
         }
         let (icon, work, scale) = self.scale_and_icon();
         let height = fit_height(requested, work.h, scale);
         if (height - self.current_height()).abs() <= 0.01 {
-            return;
+            return false;
         }
         self.set_current_height(height);
-        // A hidden panel only records the measurement; `show` sizes and places
-        // it, so a hidden flyout never causes Win32 layout traffic.
         if !self.visible.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         let (w, h) = physical((WIDTH, height), scale);
         let frame = frame_rect(self.hwnd);
@@ -138,110 +155,106 @@ impl FlyoutWindow {
                 SWP_NOACTIVATE | SWP_NOZORDER,
             );
         }
+        true
     }
 
-    /// Shows the warm window over the icon, fading in from alpha 0. Showing it
-    /// again while it is up only moves the foreground (no second fade).
-    pub fn show(&self, focus: bool) {
+    /// Places and shows the warm flyout at alpha 0 on GPUI's UI thread.
+    /// Returns `Some(fade_gen)` when a new fade-in should run, or `None` if
+    /// already visible.
+    pub fn show_transparent(&self, focus: bool) -> Option<u64> {
         if self.visible.load(Ordering::SeqCst) {
             if focus {
                 self.set_passive(false);
                 activate(self.hwnd);
             }
-            return;
+            return None;
         }
         let (icon, work, scale) = self.scale_and_icon();
         let height = fit_height(self.current_height(), work.h, scale);
         let (w, h) = physical((WIDTH, height), scale);
-        // Move first so Windows applies the target monitor's DPI (and resizes
-        // the frame), then measure that frame and set the exact client size and
-        // position. This is the mixed-DPI sequence the old shell documented.
+        // Mixed-DPI move first so Windows applies the target monitor's frame.
         let frame = frame_rect(self.hwnd);
         let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
-        crate::shell::move_window(self.hwnd, x, y);
+        move_window(self.hwnd, x, y);
         let frame = frame_rect(self.hwnd);
         let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
+
+        diag(&format!(
+            "flyout::show focus={focus} icon={icon:?} work={work:?} scale={scale:.2} pos=({x},{y}) client=({w},{h})"
+        ));
+
         self.set_passive(!focus);
-        let gen = self.fade_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
-        add_layered(self.hwnd);
-        set_alpha(self.hwnd, 0);
-        place_window(self.hwnd, x, y, w, h, true, !focus);
-        if focus {
-            activate(self.hwnd);
-        }
+        let gen = self.next_fade_gen();
+        set_alpha(self.hwnd, Some(0));
+        place_window(self.hwnd, x, y, w, h, true);
         self.visible.store(true, Ordering::SeqCst);
-        fade_in(self.hwnd, Arc::clone(&self.fade_gen), gen);
+        Some(gen)
     }
 
-    pub fn hide(&self) {
-        self.fade_gen.fetch_add(1, Ordering::SeqCst);
-        if !self.visible.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        hide_window(self.hwnd);
-        // The next show starts at alpha 0 again; keeping the layered style on
-        // the hidden window avoids a style change on the show path.
-        add_layered(self.hwnd);
-        set_alpha(self.hwnd, 0);
+    pub fn set_alpha(&self, alpha: Option<u8>) {
+        set_alpha(self.hwnd, alpha);
     }
 
-    /// Brings the window to the foreground and turns off passive mode (the
-    /// user clicked inside: the flyout is pinned until dismissed).
-    pub fn pin(&self) {
+    pub fn activate(&self) {
         self.set_passive(false);
         activate(self.hwnd);
     }
 
-    /// The panel's outer rect as the watchdog should test it (the hidden frame
-    /// included, which is the window to the hand).
+    /// Hides the flyout on GPUI's UI thread.
+    pub fn hide(&self) {
+        self.next_fade_gen();
+        if !self.visible.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        diag("flyout::hide");
+        set_alpha(self.hwnd, Some(0));
+        hide_window(self.hwnd);
+    }
+
+    /// The panel's outer rect for the watchdog's cursor test (read-only).
     pub fn outer_rect(&self) -> Option<maxtokens_logic::flyout::Rect> {
         window_rect(self.hwnd)
     }
 }
 
 unsafe extern "system" fn flyout_subclass(
-    hwnd: windows::Win32::Foundation::HWND,
+    hwnd: HWND,
     message: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
+    wparam: WPARAM,
+    lparam: LPARAM,
     _id: usize,
     data: usize,
-) -> windows::Win32::Foundation::LRESULT {
-    // `data` points at the `FlyoutWindow` inside an `Arc` leaked in `attach`.
+) -> LRESULT {
     let flyout = unsafe { &*(data as *const FlyoutWindow) };
     if message == WM_MOUSEACTIVATE && flyout.is_passive() {
-        return windows::Win32::Foundation::LRESULT(MA_NOACTIVATE as isize);
+        return LRESULT(MA_NOACTIVATE as isize);
     }
-    // A click inside while passive is the click that pins it; let GPUI see it.
+    if message == TRAY_MESSAGE {
+        flyout.tray.handle_callback(hwnd, lparam);
+        return LRESULT(0);
+    }
+    let taskbar_created = taskbar_created_message();
+    if taskbar_created != 0 && message == taskbar_created {
+        flyout.tray.recreate();
+        return LRESULT(0);
+    }
+    if message == WM_MAXTOKENS_OPEN {
+        diag("single-instance: received WM_MAXTOKENS_OPEN");
+        let _ = flyout.watchdog_tx.send(WatchdogEvent::Open);
+        return LRESULT(0);
+    }
+    if message == WM_MAXTOKENS_QUIT {
+        diag("single-instance: received WM_MAXTOKENS_QUIT");
+        let _ = flyout.app_tx.try_send(AppEvent::Quit);
+        return LRESULT(0);
+    }
+    if message == WM_NCDESTROY {
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(flyout_subclass), SUBCLASS_ID);
+            let result = DefSubclassProc(hwnd, message, wparam, lparam);
+            drop(Arc::from_raw(data as *const FlyoutWindow));
+            return result;
+        }
+    }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
-}
-
-/// Fades `WS_EX_LAYERED` alpha 0 -> 255 in ~120 ms, then drops the layered
-/// style so DWM/DirectComposition presents normally. Aborts immediately if a
-/// hide or newer show advances `fade_gen`.
-fn fade_in(hwnd: Hwnd, fade_gen: Arc<AtomicU64>, expected: u64) {
-    std::thread::Builder::new()
-        .name("maxtokens-flyout-fade".into())
-        .spawn(move || {
-            for step in 1..=8u16 {
-                std::thread::sleep(Duration::from_millis(15));
-                if fade_gen.load(Ordering::SeqCst) != expected {
-                    return;
-                }
-                set_alpha(hwnd, (step * 255 / 8) as u8);
-            }
-            if fade_gen.load(Ordering::SeqCst) == expected {
-                clear_layered(hwnd);
-            }
-        })
-        .ok();
-}
-
-// Keep the removal API compiled: the app never destroys the flyout, but a
-// future quit path should remove the subclass before the HWND dies.
-#[allow(dead_code)]
-pub fn detach(hwnd: Hwnd) {
-    unsafe {
-        let _ = RemoveWindowSubclass(hwnd.raw(), Some(flyout_subclass), SUBCLASS_ID);
-    }
 }

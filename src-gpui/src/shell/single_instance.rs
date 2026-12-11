@@ -3,14 +3,12 @@
 //! A tray app has no main window for `CloseMainWindow` to reach, and a
 //! force-killed one leaves a ghost tray icon. So release builds take a named
 //! mutex (`Local\MaxTokens.SingleInstance.v1`): a second launch finds the
-//! running instance's hidden shell window and posts it `WM_MAXTOKENS_OPEN`
-//! (Start menu → show the flyout) or `WM_MAXTOKENS_QUIT` (`maxtokens.exe
-//! --quit`, which is how `tools/install.ps1` and `tools/uninstall.ps1` stop
-//! the app before replacing/removing the exe) and exits. Debug builds skip the
-//! guard so a running installed MaxTokens never swallows `cargo run`.
-//!
-//! The hidden shell window belongs to the tray worker thread; `tray.rs`
-//! handles both messages by forwarding an [`crate::app::AppEvent`].
+//! running instance's GPUI flyout window (titled `"MaxTokens"`) and posts it
+//! `WM_MAXTOKENS_OPEN` (Start menu → show the flyout) or `WM_MAXTOKENS_QUIT`
+//! (`maxtokens.exe --quit`, which is how `tools/install.ps1` and
+//! `tools/uninstall.ps1` stop the app before replacing/removing the exe) and
+//! exits. Debug builds skip the guard so a running installed MaxTokens never
+//! swallows `cargo run`.
 
 use std::time::Duration;
 
@@ -21,7 +19,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
 
-use super::tray::TRAY_CLASS;
+/// Window title of the pre-warmed flyout HWND (Settings uses `"MaxTokens settings"`).
+pub const FLYOUT_TITLE: &str = "MaxTokens";
 
 /// Message: plain second launch — open/focus the flyout.
 pub const WM_MAXTOKENS_OPEN: u32 = WM_APP + 0x41;
@@ -55,8 +54,8 @@ pub enum Startup {
 }
 
 /// Takes the named mutex. If another process owns it, hands `quit`/open to its
-/// shell window and returns [`Startup::HandedOff`]. If the window is not there
-/// yet (the other instance is still starting), retries for a few seconds.
+/// window and returns [`Startup::HandedOff`]. If the window is not there yet
+/// (the other instance is still starting), retries for a few seconds.
 pub fn claim(quit: bool) -> Startup {
     unsafe { SetLastError(WIN32_ERROR(0)) };
     let handle = unsafe { CreateMutexW(None, false, w!("Local\\MaxTokens.SingleInstance.v1")) };
@@ -86,16 +85,16 @@ pub fn claim(quit: bool) -> Startup {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    eprintln!(
-        "maxtokens: another instance holds the single-instance mutex but its shell window never appeared; exiting"
+    crate::shell::diag(
+        "another instance holds the single-instance mutex but its window never appeared; exiting",
     );
     Startup::HandedOff
 }
 
 fn hand_off(message: u32) -> bool {
     unsafe {
-        let class = windows::core::HSTRING::from(TRAY_CLASS);
-        let hwnd = FindWindowW(&class, None).ok();
+        let title = windows::core::HSTRING::from(FLYOUT_TITLE);
+        let hwnd = FindWindowW(None, &title).ok();
         match hwnd {
             Some(hwnd) if !hwnd.is_invalid() => {
                 PostMessageW(Some(hwnd), message, Default::default(), Default::default()).is_ok()

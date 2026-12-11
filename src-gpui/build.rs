@@ -15,10 +15,14 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../assets/icon.ico");
+    println!("cargo:rerun-if-changed=../assets/tray.ico");
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("../assets/icon.ico");
+        // ID 1 is the application icon shown in Explorer / Start menu.
+        // ID 2 is the unboxed tray silhouette loaded by LoadImageW(..., LR_SHARED).
+        res.set_icon_with_id("../assets/icon.ico", "1");
+        res.set_icon_with_id("../assets/tray.ico", "2");
         res.set("FileDescription", "MaxTokens");
         res.set("ProductName", "MaxTokens");
         res.set("LegalCopyright", "MIT");

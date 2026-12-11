@@ -36,12 +36,17 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_Com",
+  "Win32_System_Console",
   "Win32_System_LibraryLoader",
   "Win32_System_Threading",
 ] }
 # Pull the HWND out of a GPUI window for the Win32 styling (layered alpha,
 # tool window, subclass, placement).
 raw-window-handle = "0.6"
+# Immediate UI-thread wake-up from the tray/watchdog (already in Cargo.lock).
+async-channel = "2"
+# Deterministic per-exe-path tray GUID (Argus pattern; already in Cargo.lock).
+sha2 = "0.10"
 
 [dependencies]
 usage-core = { workspace = true, features = ["keyring"] }

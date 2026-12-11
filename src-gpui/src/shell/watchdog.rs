@@ -1,58 +1,58 @@
 //! The flyout's single clock.
 //!
 //! A 150 ms cursor poll against the panel's outer rect, the tray icon's rect
-//! and `GetForegroundWindow` feeds `maxtokens_logic::flyout::Flyout`. The
-//! window's own signals have gaps a no-activate flyout exposes (no blur when
-//! the user clicks elsewhere; tray enter/leave arrives only after a second
-//! move), so this thread is the authority, while tray events and GPUI's Esc /
-//! inner-click wake it immediately.
+//! and `GetForegroundWindow` feeds `maxtokens_logic::flyout::Flyout`.
 //!
-//! It owns the [`Flyout`] state machine and performs its [`Action`]s through
-//! [`FlyoutWindow`] — the UI thread only renders.
+//! This thread ONLY performs read-only Win32 queries and owns the pure
+//! [`Flyout`] state machine. Every mutating window action (`ShowFlyout`,
+//! `HideFlyout`, `PinFlyout`) is sent over `app_tx` so GPUI's UI thread
+//! performs `SetWindowPos`, fades, and activation without cross-thread
+//! deadlocks.
 
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use maxtokens_logic::flyout::{Action, Flyout, Rect, Step, LEAVE_CLOSE, POLL};
+use maxtokens_logic::flyout::{Action, Flyout, Step, LEAVE_CLOSE, POLL};
 
 use crate::app::AppEvent;
 use crate::shell::flyout::FlyoutWindow;
-use crate::shell::tray::{self, TrayHandle};
-use crate::shell::{cursor_pos, foreground_is};
+use crate::shell::tray::TrayHandle;
+use crate::shell::{cursor_pos, diag, foreground_is};
 
-/// Wake-ups from the tray window and the GPUI view.
+/// Wake-ups from the tray callback and GPUI view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchdogEvent {
     TrayEnter,
+    TrayLeave,
     TrayClick,
     /// Right-click tray, Esc, or another explicit dismissal.
     Dismiss,
-    /// The tray menu's "Open" / a second launch.
+    /// The tray menu's "Open", first run, `--open`, or a second launch.
     Open,
     /// The user clicked inside: keep it up until dismissed.
     Pin,
 }
 
-/// Spawns the watchdog. The thread lives until the app exits.
+/// Spawns the watchdog thread. Lives until `rx` disconnects.
 pub fn start(
     window: Arc<FlyoutWindow>,
     tray: TrayHandle,
-    app_tx: Sender<AppEvent>,
+    app_tx: async_channel::Sender<AppEvent>,
     rx: Receiver<WatchdogEvent>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("maxtokens-flyout-watchdog".into())
         .spawn(move || run(window, tray, app_tx, rx));
     if let Err(e) = spawned {
-        eprintln!("maxtokens: cannot start the flyout watchdog: {e}");
+        diag(&format!("cannot start the flyout watchdog: {e}"));
     }
 }
 
 fn run(
     window: Arc<FlyoutWindow>,
     tray: TrayHandle,
-    app_tx: Sender<AppEvent>,
+    app_tx: async_channel::Sender<AppEvent>,
     rx: Receiver<WatchdogEvent>,
 ) {
     let mut flyout = Flyout::default();
@@ -73,8 +73,6 @@ fn run(
         match rx.recv_timeout(timeout) {
             Ok(event) => match event {
                 WatchdogEvent::TrayEnter => {
-                    // Explorer emits WM_MOUSEMOVE for every pixel crossed on
-                    // the icon; avoid resetting an already-armed hover timer.
                     if !flyout.is_visible() && hover_deadline.is_none() {
                         let step = flyout.tray_enter();
                         if let Some(timer) = step.timer {
@@ -83,33 +81,41 @@ fn run(
                         }
                     }
                 }
+                WatchdogEvent::TrayLeave => {
+                    let step = flyout.tray_leave();
+                    if !flyout.is_visible() {
+                        hover_ticket = None;
+                        hover_deadline = None;
+                    }
+                    perform(step, &app_tx);
+                }
                 WatchdogEvent::TrayClick => {
                     hover_ticket = None;
                     hover_deadline = None;
                     let step = flyout.tray_click();
                     if flyout.is_visible() {
-                        focus_grace_until = Some(Instant::now() + Duration::from_millis(400));
+                        focus_grace_until = Some(Instant::now() + Duration::from_millis(600));
                     }
-                    perform(step, &window, &app_tx);
+                    perform(step, &app_tx);
                 }
                 WatchdogEvent::Dismiss => {
                     hover_ticket = None;
                     hover_deadline = None;
+                    focus_grace_until = None;
                     let step = flyout.dismiss();
-                    perform(step, &window, &app_tx);
+                    perform(step, &app_tx);
                 }
                 WatchdogEvent::Open => {
                     hover_ticket = None;
                     hover_deadline = None;
                     let step = flyout.open();
-                    focus_grace_until = Some(Instant::now() + Duration::from_millis(400));
-                    window.set_passive(false);
-                    perform(step, &window, &app_tx);
+                    focus_grace_until = Some(Instant::now() + Duration::from_millis(600));
+                    perform(step, &app_tx);
                 }
                 WatchdogEvent::Pin => {
-                    window.pin();
                     flyout.focus_gained();
                     focus_grace_until = Some(Instant::now() + Duration::from_millis(400));
+                    let _ = app_tx.try_send(AppEvent::PinFlyout);
                 }
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -122,17 +128,13 @@ fn run(
                 if now >= deadline {
                     hover_deadline = None;
                     hover_ticket = None;
-                    let (icon, work) = geometry(&tray, &window);
-                    let _ = work;
+                    let icon = tray.icon_rect();
                     let on_icon = icon.is_some_and(|rect| {
                         let cursor = cursor_pos();
                         rect.contains(cursor.0, cursor.1)
                     });
                     let step = flyout.fired(ticket, on_icon);
-                    perform(step, &window, &app_tx);
-                    if flyout.is_visible() {
-                        window.set_passive(true);
-                    }
+                    perform(step, &app_tx);
                 }
             }
             continue;
@@ -140,52 +142,35 @@ fn run(
 
         let cursor = cursor_pos();
         let panel = window.outer_rect().unwrap_or_default();
-        let icon = tray::icon_rect(tray.tray_hwnd());
+        let icon = tray.icon_rect();
         let focused = foreground_is(window.hwnd());
         if let Some(grace) = focus_grace_until {
             if focused || now >= grace {
                 focus_grace_until = None;
             } else {
-                // Wait for Windows/GPUI activation to land instead of faking
-                // `focused = true` (which would falsely set `seen_foreground`
-                // and hide the flyout the instant the grace ends).
+                // Give GPUI's UI thread time to paint, fade and activate the
+                // flyout before polling focus; never fake `focused = true`.
                 continue;
             }
         }
         let step = flyout.poll(cursor, panel, icon, focused, now);
-        perform(step, &window, &app_tx);
+        perform(step, &app_tx);
     }
 }
 
-/// Screen geometry used by the hover-open test (and kept in one place with
-/// the placement contract).
-fn geometry(tray: &TrayHandle, window: &FlyoutWindow) -> (Option<Rect>, Option<Rect>) {
-    let icon = tray::icon_rect(tray.tray_hwnd());
-    let work = icon
-        .map(|rect| crate::shell::work_area_at(rect.center_x(), rect.center_y()))
-        .unwrap_or_else(|| crate::shell::work_area_at(0, 0));
-    let _ = window;
-    (icon, work)
-}
-
-fn perform(step: Step, window: &FlyoutWindow, app_tx: &Sender<AppEvent>) {
+fn perform(step: Step, app_tx: &async_channel::Sender<AppEvent>) {
     match step.action {
         Action::Show { focus } => {
-            if focus {
-                window.set_passive(false);
-            }
-            window.show(focus);
-            let _ = app_tx.send(AppEvent::FlyoutShown);
+            diag(&format!("watchdog -> ShowFlyout(focus={focus})"));
+            let _ = app_tx.try_send(AppEvent::ShowFlyout { focus });
         }
         Action::Hide => {
-            window.hide();
-            let _ = app_tx.send(AppEvent::FlyoutHidden);
+            diag("watchdog -> HideFlyout");
+            let _ = app_tx.try_send(AppEvent::HideFlyout);
         }
         Action::Nothing => {}
     }
 }
 
-/// `LEAVE_CLOSE` is part of this module's contract (the state machine owns the
-/// actual grace); referenced here so the value stays visible next to `POLL`.
 #[allow(dead_code)]
 const WATCHDOG_GRACE: Duration = LEAVE_CLOSE;
