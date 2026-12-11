@@ -15,10 +15,13 @@ Design (Concept 1 — Open Capacity Gauge + Spark):
     python3 tools/gen_icon.py            # writes assets/icon.png + assets/tray.png
     python3 tools/gen_icon.py --preview  # ASCII preview of the icon
 
-Then (re)generate the platform icon set with the Tauri CLI (repo root,
-after `npm ci` which installs @tauri-apps/cli):
+The Windows executable icon is `assets/icon.ico` (a multi-size ICO, embedded
+by `src-gpui/build.rs`; the tray loads it from the same asset). Regenerate it
+from this PNG with an ICO exporter (e.g. ImageMagick:
 
-    npx tauri icon assets/icon.png -o src-tauri/icons
+    magick assets/icon.png -define icon:auto-resize=256,128,64,48,32,16 assets/icon.ico
+
+) when the mark changes.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# Palette (sRGB, 0-255) — harmonized with Fluent 2 tokens in ui/src/index.css.
+# Palette (sRGB, 0-255) — harmonized with the Fluent 2-derived tokens in src-gpui/src/theme.rs.
 TILE_TOP = (38, 45, 56)
 TILE_BOTTOM = (16, 20, 27)
 

@@ -2,12 +2,6 @@
 /target/
 **/target/
 **/*.rs.bk
-# Node
-node_modules/
-dist/
-.vite/
-# Tauri
-src-tauri/gen/
 # OS / editor
 .DS_Store
 Thumbs.db

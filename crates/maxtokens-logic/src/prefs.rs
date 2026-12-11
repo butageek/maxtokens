@@ -1,0 +1,322 @@
+//! The app's display preferences, persisted beside the executable's data in
+//! `%APPDATA%\MaxTokens\settings.json` (Windows) — no Chromium LevelDB, no
+//! WebView2 `localStorage`.
+//!
+//! The defaults are deliberate: follow the system theme, the detailed flyout
+//! layout and the "left" quota metric. A missing or damaged file is not an
+//! error: the app starts with the defaults and rewrites the file on the next
+//! change. Writes go through a uniquely named temporary file in the same
+//! directory and `fs::rename` over the target, so a crash mid-write cannot
+//! leave a half-written `settings.json` behind (`rename` replaces the
+//! destination atomically on Windows and Unix).
+//!
+//! The schema is plain camel-free serde: `theme`, `layout`, `metric`,
+//! `settings_bounds`. All fields are optional when reading, so a file written
+//! by an older version keeps working.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+/// Directory under `%APPDATA%`.
+pub const APP_DIR: &str = "MaxTokens";
+/// File inside [`APP_DIR`].
+pub const FILE_NAME: &str = "settings.json";
+
+/// Which theme to use: follow Windows, or force light/dark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    /// Follow the Windows app theme.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+}
+
+/// Flyout layout: every window of every provider, or one tight summary row
+/// per provider with a drill-in detail view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Layout {
+    #[default]
+    Detailed,
+    Compact,
+}
+
+impl Layout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Layout::Detailed => "detailed",
+            Layout::Compact => "compact",
+        }
+    }
+}
+
+/// Whether the big percentage and the bars show what is left or what was used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Metric {
+    #[default]
+    Left,
+    Used,
+}
+
+impl Metric {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Metric::Left => "left",
+            Metric::Used => "used",
+        }
+    }
+}
+
+/// The settings window's last position and size, in logical (scale-independent)
+/// pixels. `None` until the window has been opened once; then the shell centres
+/// it instead of restoring.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Everything persisted in `settings.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub theme: Theme,
+    pub layout: Layout,
+    pub metric: Metric,
+    /// The settings window's last geometry, if it has been shown and moved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bounds: Option<Bounds>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            layout: Layout::Detailed,
+            metric: Metric::Left,
+            settings_bounds: None,
+        }
+    }
+}
+
+impl Prefs {
+    /// `%APPDATA%\MaxTokens\settings.json` (with `$HOME/.config` as the
+    /// non-Windows fallback so a Linux smoke build never panics). `None` when
+    /// neither variable is set.
+    pub fn path() -> Option<PathBuf> {
+        let base = std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join(APP_DIR).join(FILE_NAME))
+    }
+
+    /// Reads the file at [`Prefs::path`], falling back to the defaults.
+    pub fn load() -> Prefs {
+        match Prefs::path() {
+            Some(path) => Prefs::load_from(&path),
+            None => Prefs::default(),
+        }
+    }
+
+    /// Reads `path`; a missing, unreadable or malformed file is the default
+    /// preference set (and is reported on stderr, never fatal).
+    pub fn load_from(path: &Path) -> Prefs {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Prefs::default(),
+            Err(e) => {
+                eprintln!("maxtokens: cannot read {}: {e}", path.display());
+                return Prefs::default();
+            }
+        };
+        match serde_json::from_slice::<Prefs>(&bytes) {
+            Ok(prefs) => prefs,
+            Err(e) => {
+                eprintln!(
+                    "maxtokens: ignoring malformed {} ({e}); using defaults",
+                    path.display()
+                );
+                Prefs::default()
+            }
+        }
+    }
+
+    /// Saves to [`Prefs::path`] when there is one; returns whether it did.
+    pub fn save(&self) -> io::Result<bool> {
+        match Prefs::path() {
+            Some(path) => self.save_to(&path).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    /// Atomically writes `path`: a unique temp file in the same directory,
+    /// flushed and synced, then renamed over the destination. Any failure
+    /// removes the temp file and leaves the previous `settings.json` alone.
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = match path.parent() {
+            Some(parent) => parent.join(format!(
+                ".{FILE_NAME}.{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )),
+            None => PathBuf::from(format!(
+                ".{FILE_NAME}.{}.{}.tmp",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )),
+        };
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        let result = (|| {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&json)?;
+            file.write_all(b"\n")?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "maxtokens-prefs-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn defaults_are_system_detailed_and_left() {
+        let p = Prefs::default();
+        assert_eq!(p.theme, Theme::System);
+        assert_eq!(p.layout, Layout::Detailed);
+        assert_eq!(p.metric, Metric::Left);
+        assert!(p.settings_bounds.is_none());
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(
+            json,
+            r#"{"theme":"system","layout":"detailed","metric":"left"}"#
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_the_default_and_not_an_error() {
+        let dir = temp_dir("missing");
+        assert_eq!(Prefs::load_from(&dir.join("none.json")), Prefs::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_malformed_file_falls_back_to_the_defaults() {
+        let dir = temp_dir("malformed");
+        let path = dir.join("settings.json");
+        fs::write(&path, b"{not json").unwrap();
+        assert_eq!(Prefs::load_from(&path), Prefs::default());
+        // A partial document keeps the values it does have and defaults the rest.
+        fs::write(&path, br#"{"theme":"dark"}"#).unwrap();
+        let p = Prefs::load_from(&path);
+        assert_eq!(p.theme, Theme::Dark);
+        assert_eq!(p.layout, Layout::Detailed);
+        assert_eq!(p.metric, Metric::Left);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn round_trips_every_field_through_an_atomic_write() {
+        let dir = temp_dir("roundtrip");
+        let path = dir.join("settings.json");
+        let prefs = Prefs {
+            theme: Theme::Dark,
+            layout: Layout::Compact,
+            metric: Metric::Used,
+            settings_bounds: Some(Bounds {
+                x: 120.0,
+                y: 80.0,
+                width: 620.0,
+                height: 580.0,
+            }),
+        };
+        prefs.save_to(&path).unwrap();
+        assert_eq!(Prefs::load_from(&path), prefs);
+        // No temp file survives a successful write, and a second write replaces
+        // the first in place.
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        let mut changed = prefs.clone();
+        changed.theme = Theme::Light;
+        changed.save_to(&path).unwrap();
+        assert_eq!(Prefs::load_from(&path).theme, Theme::Light);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored_and_strings_are_case_sensitive() {
+        let dir = temp_dir("unknown");
+        let path = dir.join("settings.json");
+        fs::write(
+            &path,
+            br#"{"theme":"light","layout":"compact","metric":"used","future":true}"#,
+        )
+        .unwrap();
+        let p = Prefs::load_from(&path);
+        assert_eq!(
+            (p.theme, p.layout, p.metric),
+            (Theme::Light, Layout::Compact, Metric::Used)
+        );
+        fs::write(&path, br#"{"theme":"DARK"}"#).unwrap();
+        assert_eq!(Prefs::load_from(&path), Prefs::default());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_path_ends_with_the_documented_name() {
+        if let Some(path) = Prefs::path() {
+            assert!(path.ends_with(Path::new(APP_DIR).join(FILE_NAME)));
+        }
+    }
+}

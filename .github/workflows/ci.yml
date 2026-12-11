@@ -1,7 +1,11 @@
-# Continuous integration: Rust gates on Ubuntu (fmt, clippy, tests — the Tauri
-# crate excepted: it needs webkit2gtk on Linux and is covered by the Windows
-# job), the release gate's own unit tests, the UI build, and the tray app
-# linted and tested on Windows (MSVC).
+# Continuous integration: Rust gates on Ubuntu (fmt, clippy and tests for the
+# crates that build without a desktop, plus the release gate's own unit tests)
+# and on Windows (the GPUI/Win32 tray app: debug and release-profile clippy,
+# PowerShell script parsing and the whole workspace's tests).
+#
+# The app crate needs Windows (GPUI's D3D11 backend compiles its HLSL with
+# fxc.exe on Windows) and is therefore excluded on Ubuntu and covered by the
+# windows-latest job.
 #
 # Runs on pull requests, manual dispatch, and every push to main (this repo
 # lands directly on main). Releases are cut by release.yml (tag `v*`).
@@ -39,30 +43,17 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --exclude maxtokens --all-targets -- -D warnings
 
-      - name: Unit tests
+      - name: Unit tests (core, CLI, app logic, prefs, formatting)
         run: cargo test --workspace --exclude maxtokens
 
-      # The release gate (tools/check_dll_imports.py) has no exe to run on
-      # until release.yml; its parser and allowlist are tested on synthetic PEs.
+      # The release gate (tools/check_dll_imports.py) has no exe to run until
+      # release.yml; its parser and allowlist are tested on synthetic PEs.
       - name: Release gate tests (tools/check_dll_imports.py)
         run: python3 -m unittest discover -s tools/tests
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-
-      - name: Build UI (type-checks, unit-tests and bundles the panel)
-        run: |
-          cd ui
-          npm ci
-          npm test
-          npm run build
-
   app-windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -72,23 +63,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
+      # The whole workspace, including the GPUI tray app. GPUI's D3D11 build
+      # invokes fxc.exe from the Windows SDK (present on the runner).
+      - name: Clippy (workspace, all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build UI (the Tauri crate embeds ui/dist at compile time)
-        run: |
-          cd ui
-          npm ci
-          npm run build
-
-      - name: Clippy (superset of cargo check) for the tray app
-        run: cargo clippy -p maxtokens --all-targets -- -D warnings
-
-      # Release builds register the single-instance plugin and the --quit path
-      # behind `not(debug_assertions)`; this is the only place CI compiles them.
+      # Release builds register the single-instance guard and the --quit path
+      # behind `not(debug_assertions)`; this is the only job that compiles them
+      # (the release profile also exercises gpui's fxc shader compilation).
       - name: Clippy, release profile (the release-only single-instance path)
         run: cargo clippy --release --target x86_64-pc-windows-msvc -p maxtokens --all-targets -- -D warnings
 
@@ -111,5 +93,5 @@ jobs:
           }
           if ($failed) { exit 1 }
 
-      - name: Unit tests for the tray app (host logic, no window)
-        run: cargo test -p maxtokens
+      - name: Tests (workspace)
+        run: cargo test --workspace

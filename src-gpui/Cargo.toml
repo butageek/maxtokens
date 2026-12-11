@@ -1,0 +1,48 @@
+[package]
+name = "maxtokens"
+description = "MaxTokens tray app (pure Rust + GPUI + native Win32 tray/flyout)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+default-run = "maxtokens"
+
+[[bin]]
+name = "maxtokens"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.build-dependencies]
+# Windows-hosted builds only (see build.rs): the exe icon and the PerMonitorV2
+# DPI-awareness manifest. On Linux the build script compiles but embeds nothing.
+winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+# The GPUI facade: GPUI + GPUI Base + GPUI Component + default assets.
+# `gpui-pre` is the upstream backend; no X11/Wayland features are needed for
+# the Windows target and the Linux stub never links the app library.
+gpui-kit = { version = "=0.13.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# Native tray, flyout window and menu. The same 0.62 line GPUI itself uses.
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+] }
+# Pull the HWND out of a GPUI window for the Win32 styling (layered alpha,
+# tool window, subclass, placement).
+raw-window-handle = "0.6"
+
+[dependencies]
+usage-core = { workspace = true, features = ["keyring"] }
+maxtokens-logic = { path = "../crates/maxtokens-logic" }
+chrono.workspace = true
+serde_json.workspace = true

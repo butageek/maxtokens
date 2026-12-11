@@ -1,0 +1,15 @@
+[package]
+name = "maxtokens-logic"
+description = "MaxTokens app logic: host, flyout state machine, preferences, formatting and updates — no Tauri or GPUI types"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+usage-core = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

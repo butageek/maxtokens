@@ -59,6 +59,7 @@ class Allowlist(unittest.TestCase):
         "winhttp.dll", "wininet.dll", "msvcrt.dll", "ucrtbase.dll", "ntdll.dll",
         "oleacc.dll", "usp10.dll", "d2d1.dll", "dwrite.dll", "d3d11.dll", "dxgi.dll",
         "windowscodecs.dll", "wtsapi32.dll", "powrprof.dll", "propsys.dll",
+        "dcomp.dll", "d3dcompiler_47.dll", "uiautomationcore.dll",
         "netapi32.dll", "iphlpapi.dll", "dnsapi.dll", "userenv.dll", "wkscli.dll",
         "cryptbase.dll", "wintrust.dll", "imagehlp.dll", "dbghelp.dll",
     }
@@ -70,7 +71,8 @@ class Allowlist(unittest.TestCase):
 
     def test_system_dlls_are_allowed_case_insensitively(self):
         for name in ("msimg32.dll", "MSIMG32.DLL", "Kernel32.dll", "shcore.dll",
-                     "bcryptprimitives.dll", "combase.dll", "kernelbase.dll"):
+                     "bcryptprimitives.dll", "combase.dll", "kernelbase.dll",
+                     "dcomp.dll", "D3DCOMPILER_47.DLL"):
             with self.subTest(name=name):
                 self.assertTrue(gate.is_system(name))
 

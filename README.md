@@ -2,29 +2,31 @@
 
 > See your limits before you hit them.
 
-MaxTokens is a cross-platform system-tray app (Rust) that shows how much of each AI coding-plan quota is left (or used) and when it resets — the 5-hour, weekly, and monthly windows and shared allowance pools — in one glance from its tray flyout or tooltip. It supports **System**, **Light**, and **Dark** themes, **Detailed** and **Compact** flyout layouts, and a **Left / Used** percentage toggle.
+MaxTokens is a **pure-Rust Windows tray app** that shows how much of each AI coding-plan quota is left (or used) and when it resets — the 5-hour, weekly, and monthly windows and shared allowance pools — in one glance from its tray flyout or tooltip. It supports **System**, **Light**, and **Dark** themes, **Detailed** and **Compact** flyout layouts, and a **Left / Used** percentage toggle.
 
-Windows first; macOS and Linux are planned. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`) and OpenCode Go, with more adapters to follow.
+The desktop shell is GPUI (`gpui-kit`) plus native Win32 for the tray and flyout: no Tauri, no WebView2, no Node/npm runtime. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`) and OpenCode Go, with more adapters to follow. Windows first; macOS and Linux are planned, not built.
 
 ## Status
 
-Installable on Windows via the one-liner below once a release is tagged (`vX.Y.Z` → `maxtokens-<version>-win64.zip`), and the tray app checks for newer releases itself. `cargo test` covers the parsers, the scheduler, the key storage, the tray text and the flyout's rules and placement; CI builds and lints the tray app on Windows. Notifications and autostart are planned, not built.
+Installable on Windows via the one-liner below once a release is tagged (`vX.Y.Z` → `maxtokens-<version>-win64.zip`), and the tray app checks for newer releases itself. `cargo test` covers the provider parsers, scheduler, key storage, preferences, formatting, updater and the flyout's rules/placement on Linux/WSL; CI lints and tests the GPUI/Win32 app on Windows. Notifications and autostart are planned, not built.
 
 ## The flyout
 
 MaxTokens lives in the tray. Hover over the tray icon and a borderless flyout opens just above it without stealing focus, closing automatically when you move away; left-click to pin it until you dismiss it (Esc, clicking outside, clicking the icon again, or right-clicking the icon). It never takes a taskbar slot, and clicking inside focuses it.
 
-- **Header controls:** Refresh, a **Left / Used** quota percentage toggle, a Settings button, and a **Detailed | Compact** layout switcher.
-- **Detailed view (default):** Hairline-separated provider sections showing the provider icon, plan, freshness, inline error message bars when a fetch fails, and full quota rows (label, reset countdown, rounded-pill progress bar, percentage, inline call counters when available, and a tooltip with both used/left percentages and exact reset time).
-- **Compact view:** One summary row per provider with the tightest window's reset countdown, mini bar, and percentage. Clicking a provider drills into a focused detail view with a back button and freshness subtitle.
-- **First run & updates:** When no key is configured, the flyout opens once on launch with **Add API key**. When a newer release is available, a docked prompt at the bottom offers **Install update**. The tray right-click menu stays minimal (Open, Settings, Check for updates, Install update when available, Releases page, Quit), and the tray tooltip carries the latest usage summary.
+- **Header controls:** Refresh with a spinner, a **Left / Used** quota percentage toggle, a Settings button, and a **Detailed | Compact** layout switcher.
+- **Detailed view (default):** Hairline-separated provider sections showing the provider mark, plan, freshness, an inline error bar when a fetch fails, and full quota rows (label, reset countdown, rounded-pill progress bar in emerald/amber/red, percentage, inline call counters when available, and an inline hover detail with both used/left percentages and exact reset time).
+- **Compact view:** One summary row per provider with the tightest window's reset countdown, mini bar, and percentage. Clicking a provider drills into a focused detail view with a back button.
+- **First run & updates:** When no key is configured, the flyout opens once on launch with **Add API key**. When a newer release is available, a docked footer offers **Install update**. The tray right-click menu stays minimal (Open, Settings, Check for updates, Install update when available, Releases page, Quit), and the tray tooltip carries the latest usage summary.
+
+The flyout is **pre-warmed**: one hidden window is created at startup, sized to its rendered content (clamped to the work area), then shown over the icon with a layered alpha fade so there is no white flash. It is placed with the tray icon's monitor's work area and scale factor, including mixed-DPI setups.
 
 ## Settings window
 
 The gear button — or **Settings** in the tray menu — opens a resizable window with a navigation sidebar (**Providers**, **Appearance**, **About**) that remembers its size and position:
 
-- **Providers:** Manage keys per plan (show/hide input, **Test** with one request without saving, **Save**, **Remove**). Saved keys are stored in Windows Credential Manager (service `maxtokens`), and providers configured via environment variables are marked accordingly.
-- **Appearance:** Choose **System**, **Light**, or **Dark** theme with live preview swatches (applied immediately to both the flyout and the Settings window, including the native Windows title bar), and set the default **Flyout layout** (**Detailed** / **Compact**) and **Quota percentage** (**Left** / **Used**). All display preferences persist and sync live between Settings and the flyout.
+- **Providers:** Manage keys per plan (masked input with show/hide, **Test** with one request without saving, **Save**, **Remove**). Saved keys are stored in Windows Credential Manager (service `maxtokens`), and providers configured via environment variables are marked accordingly (the field disappears because the variable wins).
+- **Appearance:** Choose **System**, **Light**, or **Dark** theme with live preview swatches (applied immediately to the flyout, Settings and the native Windows title bar), and set the default **Flyout layout** (**Detailed** / **Compact**) and **Quota percentage** (**Left** / **Used**). All display preferences persist in `%APPDATA%\MaxTokens\settings.json` and live-sync between Settings and the flyout.
 - **About:** Current version, **Check for updates**, **Install update**, and a link to GitHub Releases.
 
 ## Install (Windows, no admin)
@@ -37,7 +39,7 @@ irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/install.ps1 
 
 Downloads the latest release, verifies its SHA-256 against `SHA256SUMS.txt`, installs to `%LOCALAPPDATA%\MaxTokens`, adds a Start Menu shortcut and starts MaxTokens — its tray icon appears and the flyout opens with **Add API key** (the first run only). Nothing is written outside your profile.
 
-**Upgrade: the same command.** It replaces the exe in place, closing the running MaxTokens first. The tray menu also offers **Install update vX.Y.Z** when a newer release exists; that runs the same installer.
+**Upgrade: the same command.** It replaces the exe in place, asking the running MaxTokens to quit first (`maxtokens.exe --quit`). The tray menu also offers **Install update vX.Y.Z** when a newer release exists; that runs the same installer.
 
 **Uninstall:**
 
@@ -59,30 +61,36 @@ Then add your API keys — in the app: open the flyout (hover or left-click the 
 
 ## Design notes
 
-- Rust core with one provider adapter per service, each parser tested from saved JSON fixtures — the part that rots when providers change their APIs is the part that is cheapest to test.
-- Tauri 2 shell: tray + a flyout anchored to the icon (hover to peek, click to pin; `src-tauri/src/flyout.rs` holds the rules and the placement maths, unit-tested), and a settings window created on first use (see [AGENTS.md](AGENTS.md)); notifications and autostart are planned, not built. Updates: a `releases/latest` check and the official installer as the upgrader, from the tray menu, the flyout's prompt or Settings → About.
-- Vite + React + TypeScript + Tailwind v4 UI built from shadcn/ui copy-in components on Radix primitives, Microsoft Fluent headless SVG icons, and flat paper Light / matte Dark design tokens (`ui/src/index.css`). One bundle serves the flyout (`/`) and the settings window (`/?view=settings`), sharing theme and display preferences (`Detailed`/`Compact`, `Left`/`Used`) live via `localStorage`. It communicates with Rust through typed commands (`ui/src/ipc.ts`) and `maxtokens:usage`, `maxtokens:update`, and `maxtokens:panel-visible` events.
-- A CLI (`maxtokens-cli --json` / `--watch`) exposes the same data for terminals and automations.
+- **`crates/usage-core` / `crates/usage-cli`** are unchanged from the previous shell: one adapter per provider, parsers tested from synthetic JSON fixtures, a scheduler that keeps the last good reading, the env-first credential store, and the `maxtokens-cli` binary. That is the part that rots when providers change their APIs, and the part that is cheapest to test on any OS.
+- **`crates/maxtokens-logic`** holds the Tauri-free application logic: the `Host` (keys → jobs → scheduler + tray text), the flyout state machine and placement maths, `%APPDATA%` preferences with atomic writes, the React UI's formatting helpers ported one-for-one, and the GitHub update check/installer command. It is unit-tested on Linux/WSL.
+- **`src-gpui`** is the desktop shell: GPUI (`gpui-kit`) for rendering and input, and direct Win32 for the tray icon, context menu, taskbar recovery, the pre-warmed flyout window (`WS_EX_LAYERED`, `WS_EX_TOOLWINDOW`, `WM_MOUSEACTIVATE → MA_NOACTIVATE` while hover-opened), DWM rounded corners and immersive dark title bar, mixed-DPI placement, the 150 ms hover/leave watchdog, and the single-instance/`--quit` handover. There is no IPC layer, no WebView and no 1 s background repaint while the flyout is hidden.
+- Updates: a `releases/latest` check and the official installer as the upgrader, from the tray menu, the flyout's footer or Settings → About. Release artifacts keep the same contract: `maxtokens-<version>-win64.zip` + `SHA256SUMS.txt`, one static-CRT MSVC exe, and no non-system DLL imports.
 
 ## From source
 
-See [AGENTS.md](AGENTS.md) for the playbook. The short version:
+See [AGENTS.md](AGENTS.md) for the full playbook, including the Windows smoke test. The short version:
 
 ```bash
-# Rust core + CLI (Linux, macOS, WSL)
+# Logic (Linux/WSL): core, CLI, app logic, preferences and formatting
+cargo fmt --all --check
+cargo clippy --workspace --exclude maxtokens --all-targets -- -D warnings
 cargo test --workspace --exclude maxtokens
-cargo run -p usage-cli -- --json             # maxtokens-cli: Usage[] for every provider whose key variable is set
+python3 -m unittest discover -s tools/tests
 
-# Panel UI
-cd ui && npm ci && npm test && npm run build   # outputs ui/dist
-MAXTOKENS_DEMO=1 npm run dev                  # panel alone with demo data: the flyout, or /?view=settings (#empty, #env, #update, #failed in the hash)
+cargo run -p usage-cli -- --json               # maxtokens-cli: Usage[] for every provider whose key variable is set
 
-# Tray app (Windows; on Linux only the cross-target check works)
+# The Windows app crate: cross-check without a Windows box
+rustup target add x86_64-pc-windows-gnu
 cargo check --target x86_64-pc-windows-gnu -p maxtokens
-npm ci && cd ui && npm ci && cd .. && npm run app:dev   # tray app with a live-reloading flyout
-npx tauri build --no-bundle             # target/release/maxtokens.exe — what the release zip holds (not a plain
-                                        # cargo build: that leaves the app in dev mode, loading localhost:5173)
+cargo clippy --target x86_64-pc-windows-gnu -p maxtokens --all-targets -- -D warnings
+
+# On Windows (MSVC), the release build the installer ships
+$env:RUSTFLAGS="-C target-feature=+crt-static"
+cargo build --release -p maxtokens
+python tools/check_dll_imports.py target/release/maxtokens.exe
 ```
+
+The debug-profile Windows cross-check works on WSL. A **release** cross-build from Linux does not: GPUI's D3D11 backend compiles its HLSL with `fxc.exe` from the Windows SDK in release mode (and in debug mode on Windows), so the MSVC build and the smoke test must run on Windows. CI does exactly that.
 
 Providers: `opencode-go`, `zai` (api.z.ai; `ZAI_API_BASE` overrides the host). Keys come from the app's settings (Windows Credential Manager) or from the `OPENCODE_GO_API_KEY` / `ZAI_API_KEY` environment variables; the CLI reads the environment only.
 
