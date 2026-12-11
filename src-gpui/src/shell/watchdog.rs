@@ -25,7 +25,6 @@ use crate::shell::{cursor_pos, foreground_is};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchdogEvent {
     TrayEnter,
-    TrayLeave,
     TrayClick,
     /// Right-click tray, Esc, or another explicit dismissal.
     Dismiss,
@@ -74,19 +73,15 @@ fn run(
         match rx.recv_timeout(timeout) {
             Ok(event) => match event {
                 WatchdogEvent::TrayEnter => {
-                    let step = flyout.tray_enter();
-                    if let Some(timer) = step.timer {
-                        hover_ticket = Some(timer.ticket);
-                        hover_deadline = Some(Instant::now() + timer.after);
+                    // Explorer emits WM_MOUSEMOVE for every pixel crossed on
+                    // the icon; avoid resetting an already-armed hover timer.
+                    if !flyout.is_visible() && hover_deadline.is_none() {
+                        let step = flyout.tray_enter();
+                        if let Some(timer) = step.timer {
+                            hover_ticket = Some(timer.ticket);
+                            hover_deadline = Some(Instant::now() + timer.after);
+                        }
                     }
-                }
-                WatchdogEvent::TrayLeave => {
-                    let step = flyout.tray_leave();
-                    if !flyout.is_visible() {
-                        hover_ticket = None;
-                        hover_deadline = None;
-                    }
-                    perform(step, &window, &app_tx);
                 }
                 WatchdogEvent::TrayClick => {
                     hover_ticket = None;
@@ -98,6 +93,8 @@ fn run(
                     perform(step, &window, &app_tx);
                 }
                 WatchdogEvent::Dismiss => {
+                    hover_ticket = None;
+                    hover_deadline = None;
                     let step = flyout.dismiss();
                     perform(step, &window, &app_tx);
                 }

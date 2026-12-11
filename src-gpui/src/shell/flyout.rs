@@ -11,7 +11,7 @@
 //! The window is created once, hidden, and kept alive: showing it is a
 //! `SetWindowPos` and an alpha fade, not a window construction.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -38,6 +38,9 @@ pub struct FlyoutWindow {
     visible: AtomicBool,
     /// Hover-opened: `WM_MOUSEACTIVATE` must return `MA_NOACTIVATE`.
     passive: AtomicBool,
+    /// Monotonic generation cancelling any in-flight `fade_in` thread when
+    /// the flyout hides or shows again within the 120 ms fade window.
+    fade_gen: Arc<AtomicU64>,
 }
 
 impl FlyoutWindow {
@@ -52,6 +55,7 @@ impl FlyoutWindow {
             height: Mutex::new(320.0),
             visible: AtomicBool::new(false),
             passive: AtomicBool::new(true),
+            fade_gen: Arc::new(AtomicU64::new(0)),
         });
         // The subclass data points at the value inside a deliberately leaked
         // `Arc`: Windows keeps the pointer until the HWND is gone, which is
@@ -158,6 +162,7 @@ impl FlyoutWindow {
         let frame = frame_rect(self.hwnd);
         let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
         self.set_passive(!focus);
+        let gen = self.fade_gen.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         add_layered(self.hwnd);
         set_alpha(self.hwnd, 0);
         place_window(self.hwnd, x, y, w, h, true, !focus);
@@ -165,16 +170,18 @@ impl FlyoutWindow {
             activate(self.hwnd);
         }
         self.visible.store(true, Ordering::SeqCst);
-        fade_in(self.hwnd);
+        fade_in(self.hwnd, Arc::clone(&self.fade_gen), gen);
     }
 
     pub fn hide(&self) {
+        self.fade_gen.fetch_add(1, Ordering::SeqCst);
         if !self.visible.swap(false, Ordering::SeqCst) {
             return;
         }
         hide_window(self.hwnd);
         // The next show starts at alpha 0 again; keeping the layered style on
         // the hidden window avoids a style change on the show path.
+        add_layered(self.hwnd);
         set_alpha(self.hwnd, 0);
     }
 
@@ -210,16 +217,22 @@ unsafe extern "system" fn flyout_subclass(
 }
 
 /// Fades `WS_EX_LAYERED` alpha 0 -> 255 in ~120 ms, then drops the layered
-/// style so DWM/DirectComposition presents normally.
-fn fade_in(hwnd: Hwnd) {
+/// style so DWM/DirectComposition presents normally. Aborts immediately if a
+/// hide or newer show advances `fade_gen`.
+fn fade_in(hwnd: Hwnd, fade_gen: Arc<AtomicU64>, expected: u64) {
     std::thread::Builder::new()
         .name("maxtokens-flyout-fade".into())
         .spawn(move || {
             for step in 1..=8u16 {
                 std::thread::sleep(Duration::from_millis(15));
+                if fade_gen.load(Ordering::SeqCst) != expected {
+                    return;
+                }
                 set_alpha(hwnd, (step * 255 / 8) as u8);
             }
-            clear_layered(hwnd);
+            if fade_gen.load(Ordering::SeqCst) == expected {
+                clear_layered(hwnd);
+            }
         })
         .ok();
 }

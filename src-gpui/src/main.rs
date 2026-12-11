@@ -33,20 +33,20 @@ fn main() {
 
     let quit = std::env::args().skip(1).any(|arg| arg == "--quit");
 
+    // Release builds only: a running installed MaxTokens must not swallow
+    // `cargo run` in development (AGENTS.md "Clean stop of a tray app").
+    // Keep the guard bound in `main`'s outer scope so the named mutex stays
+    // held for the entire lifetime of `app::run()`.
     #[cfg(not(debug_assertions))]
-    {
-        // Release builds only: a running installed MaxTokens must not swallow
-        // `cargo run` in development (AGENTS.md "Clean stop of a tray app").
-        match shell::single_instance::claim(quit) {
-            shell::single_instance::Startup::Primary(_guard) => {
-                let _ = &_guard; // the named mutex lives for the whole process
-                if quit {
-                    return;
-                }
+    let _instance_guard = match shell::single_instance::claim(quit) {
+        shell::single_instance::Startup::Primary(guard) => {
+            if quit {
+                return;
             }
-            shell::single_instance::Startup::HandedOff => return,
+            guard
         }
-    }
+        shell::single_instance::Startup::HandedOff => return,
+    };
     #[cfg(debug_assertions)]
     {
         // Debug builds start normally; the guard's code is still compiled and

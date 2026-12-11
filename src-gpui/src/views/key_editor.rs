@@ -23,6 +23,7 @@ pub struct KeyEditor {
     pub testing: bool,
     pub saving: bool,
     pub status: Option<Result<String, String>>,
+    _input_sub: Subscription,
 }
 
 impl KeyEditor {
@@ -46,12 +47,14 @@ impl KeyEditor {
                 .placeholder(placeholder)
                 .masked(true)
         });
+        let input_sub = cx.observe(&input, |_view, _input, cx| cx.notify());
         Self {
             provider,
             input,
             testing: false,
             saving: false,
             status: None,
+            _input_sub: input_sub,
         }
     }
 
@@ -62,7 +65,7 @@ impl KeyEditor {
 
 fn outline_button(
     p: &Palette,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
@@ -101,7 +104,7 @@ fn outline_button(
     button
 }
 
-fn remove_button(p: &Palette, id: &'static str, enabled: bool) -> Stateful<Div> {
+fn remove_button(p: &Palette, id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
     let ink = if enabled {
         p.danger_fg
     } else {
@@ -250,7 +253,7 @@ pub fn render(
         let test_raw = raw.clone();
         let test = outline_button(
             p,
-            "key-test",
+            ("key-test", editor.input.entity_id()),
             if editor.testing { "Testing…" } else { "Test" },
             can_test,
         );
@@ -286,7 +289,7 @@ pub fn render(
         let save_raw = raw.clone();
         let save = crate::views::pill_button(
             p,
-            "key-save",
+            ("key-save", editor.input.entity_id()),
             if editor.saving {
                 "Saving…"
             } else if stored {
@@ -342,7 +345,11 @@ pub fn render(
 
         let remove_this = this.clone();
         let remove_state = std::sync::Arc::clone(&view.state);
-        let remove = remove_button(p, "key-remove", stored && !editor.saving);
+        let remove = remove_button(
+            p,
+            ("key-remove", editor.input.entity_id()),
+            stored && !editor.saving,
+        );
         let remove = if stored && !editor.saving {
             remove.on_click(move |_, _window, cx| {
                 let state = std::sync::Arc::clone(&remove_state);

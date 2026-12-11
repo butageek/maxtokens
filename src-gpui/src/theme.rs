@@ -105,15 +105,15 @@ impl Palette {
 
             success: 0x0f9d68,
             success_fg: 0x0f7b52,
-            success_bg: 0xedf7f1,
+            success_bg: 0xedf7f1ff,
             success_border: 0x0f7b5238,
             caution: 0xd9730d,
             caution_fg: 0xb85d00,
-            caution_bg: 0xfdf5ec,
+            caution_bg: 0xfdf5ecff,
             caution_border: 0xd9730d42,
             danger: 0xe03e3e,
             danger_fg: 0xc93434,
-            danger_bg: 0xfdebeb,
+            danger_bg: 0xfdebebff,
             danger_border: 0xe03e3e3d,
         }
     }

@@ -341,13 +341,17 @@ fn option_card(
     preview: AnyElement,
 ) -> Stateful<Div> {
     let hover = p.hover;
-    let border = if active { p.primary } else { p.stroke };
+    let border = if active {
+        rgb(p.primary)
+    } else {
+        rgba(p.stroke)
+    };
     let card = div()
         .id(id)
         .flex_1()
         .rounded(px(8.0))
         .border_1()
-        .border_color(rgba(border))
+        .border_color(border)
         .bg(rgb(p.surface_card))
         .p(px(10.0))
         .flex()

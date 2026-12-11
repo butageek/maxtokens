@@ -95,3 +95,20 @@ jobs:
 
       - name: Tests (workspace)
         run: cargo test --workspace
+
+      # Verify the real release binary links with the static CRT and passes the
+      # DLL import gate before cutting a release tag.
+      - name: Build release exe (MSVC, static CRT) and verify DLL imports
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release -p maxtokens
+          python tools/check_dll_imports.py target/release/maxtokens.exe
+
+      - name: Upload Windows binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: maxtokens-win64
+          path: target/release/maxtokens.exe
+          retention-days: 7

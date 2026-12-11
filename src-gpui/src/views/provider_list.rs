@@ -119,7 +119,7 @@ fn window_row(
     let tone = tone(window);
     let color = bar_color(p, tone);
     let percent = window_percent(window, metric);
-    let fraction = (window.remaining_percent / 100.0).clamp(0.0, 1.0);
+    let fraction = (percent / 100.0).clamp(0.0, 1.0);
     let hovered = view
         .hovered
         .as_ref()
@@ -306,12 +306,13 @@ fn compact_row(
     p: &Palette,
     usage: &Usage,
     index: usize,
+    metric: Metric,
     now: chrono::DateTime<chrono::Utc>,
     this: WeakEntity<FlyoutView>,
 ) -> Stateful<Div> {
     let status = dot_status(usage, now);
     let tight = tightest(usage);
-    let percent = tight.map_or(0.0, |w| w.remaining_percent);
+    let percent = tight.map_or(0.0, |w| window_percent(w, metric));
     let color = tight.map_or(p.bar_neutral, |w| bar_color(p, tone(w)));
     let reset = tight.and_then(|w| countdown(w.resets_at, now));
     let provider = usage.provider;
@@ -462,7 +463,7 @@ pub fn render(
         }
         let mut list = div().w_full().flex().flex_col().gap(px(1.0));
         for (index, usage) in readings.iter().enumerate() {
-            list = list.child(compact_row(p, usage, index, now, this.clone()));
+            list = list.child(compact_row(p, usage, index, metric, now, this.clone()));
         }
         return list.into_any_element();
     }

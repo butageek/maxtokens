@@ -125,7 +125,7 @@ pub fn icon_button(p: &Palette, id: &'static str, icon: &'static [u8], tint: u32
 /// A small pill button: 24 px high, 6 px radius.
 pub fn pill_button(
     p: &Palette,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     primary: bool,
 ) -> Stateful<Div> {

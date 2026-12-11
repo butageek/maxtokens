@@ -19,7 +19,7 @@
 //! [`WatchdogEvent`].
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -34,8 +34,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconGetRect, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICONIDENTIFIER,
@@ -47,8 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
     TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION, IMAGE_ICON, LR_LOADFROMFILE,
     MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SM_CXSMICON, SM_CYSMICON, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_DESTROY, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_NULL, WM_QUIT, WM_RBUTTONUP, WNDCLASSW,
+    TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
 };
 
 use crate::app::AppEvent;
@@ -95,7 +93,6 @@ pub struct TrayRuntime {
     app_tx: Sender<AppEvent>,
     watchdog_tx: Sender<WatchdogEvent>,
     updater: Arc<Updater>,
-    tracking: AtomicBool,
     state: Mutex<NotifyState>,
     wake: Condvar,
     icon_thread: Mutex<Option<JoinHandle<()>>>,
@@ -141,7 +138,7 @@ impl TrayRuntime {
         let hwnd = self.tray_hwnd();
         if hwnd.is_valid() {
             unsafe {
-                let _ = PostMessageW(Some(hwnd.raw()), WM_QUIT, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd.raw()), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
         if let Some(handle) = self
@@ -175,7 +172,6 @@ pub fn start(
         app_tx,
         watchdog_tx,
         updater,
-        tracking: AtomicBool::new(false),
         state: Mutex::new(NotifyState {
             tooltip: "MaxTokens".into(),
             need_add: true,
@@ -282,7 +278,6 @@ fn message_loop(runtime: TrayHandle, ready: Sender<Result<Hwnd, String>>) {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        let _ = DestroyWindow(hwnd);
     }
 }
 
@@ -426,20 +421,11 @@ unsafe extern "system" fn tray_proc(
         let mouse = (lparam.0 as u32) & 0xFFFF;
         match mouse {
             WM_MOUSEMOVE => {
-                if !runtime.tracking.swap(true, Ordering::SeqCst) {
-                    let mut track = TRACKMOUSEEVENT {
-                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE,
-                        hwndTrack: hwnd,
-                        dwHoverTime: 0,
-                    };
-                    let _ = unsafe { TrackMouseEvent(&mut track) };
-                    let _ = runtime.watchdog_tx.send(WatchdogEvent::TrayEnter);
-                }
-            }
-            WM_MOUSELEAVE => {
-                runtime.tracking.store(false, Ordering::SeqCst);
-                let _ = runtime.watchdog_tx.send(WatchdogEvent::TrayLeave);
+                // Explorer does not deliver WM_MOUSELEAVE on a hidden tray
+                // callback HWND; the watchdog deduplicates repeated moves
+                // while its hover deadline is already armed and checks the
+                // real cursor position when the timer fires.
+                let _ = runtime.watchdog_tx.send(WatchdogEvent::TrayEnter);
             }
             WM_LBUTTONUP => {
                 let _ = runtime.watchdog_tx.send(WatchdogEvent::TrayClick);
