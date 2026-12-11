@@ -36,11 +36,11 @@ crates/
   usage-cli/                   # unchanged
   maxtokens-logic/             # host, flyout, prefs, format, update
 src-gpui/                      # binary: maxtokens
-  build.rs                     # icon.ico + PerMonitorV2 manifest (Windows hosts only)
+  build.rs                     # icon.ico + PerMonitorV2 manifest (Windows targets)
   src/{app,theme,main}.rs
   src/shell/{mod,tray,flyout,watchdog,single_instance}.rs
   src/views/*
-assets/                        # icon.png, icon.ico, tray.png
+assets/                        # icon.png, icon.ico (exe), tray.png, tray.ico (tray)
 tools/                         # check_dll_imports.py, gen_icon.py, package.py, install.ps1, uninstall.ps1
 .github/workflows/             # ci.yml (Ubuntu + Windows), release.yml (Windows MSVC)
 ```

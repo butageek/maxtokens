@@ -7,12 +7,13 @@ Design (Concept 1 — Open Capacity Gauge + Spark):
   (Fluent brand blue gradient arc with rounded caps over a recessed track
   ending in a warm amber limit dot), and a crisp 4-point geometric spark
   at the center.
-- Tray icon (`assets/tray.png`, 64 px): an unboxed, full-bleed silhouette of
+- Tray icon (`assets/tray.png`, 64 px, plus `assets/tray.ico` at 16–64 px for
+  the Win32 tray): an unboxed, full-bleed silhouette of
   the same open gauge + limit dot + spark with thicker strokes and balanced
   contrast so it stays razor-sharp at 16–32 px on both light and dark
   Windows 11 taskbars.
 
-    python3 tools/gen_icon.py            # writes assets/icon.png + assets/tray.png
+    python3 tools/gen_icon.py            # writes assets/icon.png, tray.png, tray.ico
     python3 tools/gen_icon.py --preview  # ASCII preview of the icon
 
 The Windows executable icon is `assets/icon.ico` (a multi-size ICO, embedded
@@ -311,14 +312,35 @@ def render(size: int, ss: int, sampler) -> bytearray:
     return out
 
 
-def write_png(path: Path, size: int, raw: bytearray) -> None:
+def png_bytes(size: int, raw: bytearray) -> bytes:
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
 
     header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b"")
+
+
+def write_png(path: Path, size: int, raw: bytearray) -> None:
+    png = png_bytes(size, raw)
     path.write_bytes(png)
     print(f"wrote {path} ({size}x{size}, {len(png)} bytes)")
+
+
+def write_ico(path: Path, images: list[tuple[int, bytes]]) -> None:
+    """A PNG-compressed ICO (Windows Vista+): the tray app loads it through
+    `LoadImageW`, and the shell can pick the nearest size for the taskbar DPI."""
+    count = len(images)
+    header = struct.pack("<HHH", 0, 1, count)
+    offset = 6 + 16 * count
+    entries = b""
+    blobs = b""
+    for size, data in images:
+        dim = 0 if size >= 256 else size
+        entries += struct.pack("<BBBBHHII", dim, dim, 0, 0, 1, 32, len(data), offset)
+        blobs += data
+        offset += len(data)
+    path.write_bytes(header + entries + blobs)
+    print(f"wrote {path} ({count} sizes, {len(header + entries + blobs)} bytes)")
 
 
 def preview() -> None:
@@ -350,6 +372,11 @@ def main() -> None:
     assets.mkdir(exist_ok=True)
     write_png(assets / "icon.png", 1024, render(1024, 2, sample_app))
     write_png(assets / "tray.png", 64, render(64, 6, sample_tray))
+    tray_sizes = (16, 24, 32, 48, 64)
+    write_ico(
+        assets / "tray.ico",
+        [(size, png_bytes(size, render(size, 6, sample_tray))) for size in tray_sizes],
+    )
 
 
 if __name__ == "__main__":

@@ -13,9 +13,10 @@ default-run = "maxtokens"
 name = "maxtokens"
 path = "src/main.rs"
 
-[target.'cfg(windows)'.build-dependencies]
-# Windows-hosted builds only (see build.rs): the exe icon and the PerMonitorV2
-# DPI-awareness manifest. On Linux the build script compiles but embeds nothing.
+[build-dependencies]
+# The exe icon and the PerMonitorV2 DPI-awareness manifest (see build.rs).
+# Embedded for any Windows target; a Linux cross-build that cannot find a
+# resource compiler logs a warning instead of failing the check.
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]

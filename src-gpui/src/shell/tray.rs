@@ -388,7 +388,7 @@ fn copy_wide(buffer: &mut [u16], text: &str) {
 /// file; `LoadImageW` owns the pixels once it returns. Falls back to the
 /// generic application icon when even that fails.
 fn load_tray_icon() -> HICON {
-    const ICON: &[u8] = include_bytes!("../../../assets/icon.ico");
+    const ICON: &[u8] = include_bytes!("../../../assets/tray.ico");
     let path = std::env::temp_dir().join(format!("maxtokens-tray-{}.ico", std::process::id()));
     if std::fs::write(&path, ICON).is_ok() {
         let wide = HSTRING::from(path.to_string_lossy().to_string());

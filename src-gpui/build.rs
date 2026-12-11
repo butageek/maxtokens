@@ -1,22 +1,18 @@
 //! Windows resources for `maxtokens.exe`: the application icon and a
 //! PerMonitorV2 DPI-awareness manifest.
 //!
-//! Resource compilation needs a Windows host (MSVC `rc.exe`/`link.exe` or the
-//! mingw windres). The dev box is Linux/WSL and only runs `cargo check` for the
-//! windows-gnu target, where a missing resource compiler must not break the
-//! check: on a non-Windows host this script verifies the inputs and embeds
-//! nothing. release.yml builds on windows-latest, so the shipped exe always
-//! carries both.
+//! Resources are embedded for every Windows target. On a Windows host this
+//! uses MSVC `rc.exe`/`link.exe`; a Linux cross-build uses mingw's windres when
+//! it can find it. The dev box only runs `cargo check` for windows-gnu, and a
+//! missing resource compiler must not break that check: compile failures are
+//! reported as `cargo:warning` and the check continues. release.yml builds on
+//! windows-latest, so the shipped exe always carries both.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../assets/icon.ico");
 
-    #[cfg(windows)]
-    {
-        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
-            return;
-        }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../assets/icon.ico");
         res.set("FileDescription", "MaxTokens");

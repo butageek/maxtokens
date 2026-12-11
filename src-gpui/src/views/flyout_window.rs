@@ -165,6 +165,9 @@ impl FlyoutView {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.is_refreshing() {
+            return;
+        }
         self.state.host.refresh();
         self.refreshing_since = Some(Instant::now());
         self.state.sync_tooltip();

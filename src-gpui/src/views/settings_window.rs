@@ -108,6 +108,7 @@ impl SettingsView {
         let dark = theme::resolved_is_dark(self.state.prefs().theme, window.appearance());
         if dark != self.dark {
             self.dark = dark;
+            self.state.apply_theme(cx, window.appearance());
             self.sync_titlebar(window);
             dirty = true;
         }
