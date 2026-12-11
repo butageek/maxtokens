@@ -21,18 +21,20 @@ import sys
 # system DLLs) and the `#[link(name = "...")]` / raw-dylib `link!("x.dll")`
 # names in what this GPUI + native Win32 app links on MSVC: gpui's D3D11 and
 # DirectComposition backends (d3d11, dxgi, dcomp, d3dcompiler_47, dwrite,
-# d2d1), GPUI's Win32 window/tray surface (dwmapi, uxtheme, comctl32, shell32,
-# shcore, imm32, uiautomationcore, user32, gdi32), keyring's Credential Manager calls
-# (advapi32, crypt32, ncrypt, secur32), Rust's std (kernel32, ntdll, ws2_32,
-# userenv, bcryptprimitives) and the MSVC CRT (ucrtbase, msvcrt). Everything
-# else — the VC++ redistributable, WebView2Loader.dll, any third-party DLL —
-# is refused: ship it next to the exe or fix the build.
+# d2d1), GPUI's Win32 window/tray/text/image surface (dwmapi, uxtheme, comctl32,
+# shell32, shcore, imm32, uiautomationcore, user32, gdi32, gdiplus, icuuc),
+# keyring's Credential Manager calls (advapi32, crypt32, ncrypt, secur32),
+# Rust's std (kernel32, ntdll, ws2_32, userenv, bcryptprimitives) and the MSVC
+# CRT (ucrtbase, msvcrt). Everything else — the VC++ redistributable,
+# WebView2Loader.dll, any third-party DLL — is refused: ship it next to the exe
+# or fix the build.
 SYSTEM_DLLS = {
     "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "combase.dll",
     "comctl32.dll", "comdlg32.dll", "crypt32.dll", "cryptbase.dll",
     "dbghelp.dll", "d2d1.dll", "d3d11.dll", "d3dcompiler_47.dll", "dcomp.dll",
     "dnsapi.dll", "dwrite.dll",
-    "dwmapi.dll", "dxgi.dll", "gdi32.dll", "gdi32full.dll", "imagehlp.dll",
+    "dwmapi.dll", "dxgi.dll", "gdi32.dll", "gdi32full.dll", "gdiplus.dll",
+    "icuuc.dll", "imagehlp.dll",
     "imm32.dll", "iphlpapi.dll", "kernel32.dll", "kernelbase.dll",
     "msimg32.dll", "msvcrt.dll", "ncrypt.dll", "netapi32.dll", "ntdll.dll",
     "ole32.dll", "oleacc.dll", "oleaut32.dll", "powrprof.dll", "propsys.dll",
