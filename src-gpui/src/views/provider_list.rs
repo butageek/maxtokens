@@ -105,52 +105,85 @@ fn header(p: &Palette, usage: &Usage, now: chrono::DateTime<chrono::Utc>) -> Div
         )
 }
 
-#[allow(clippy::too_many_arguments)]
+struct QuotaTooltip {
+    summary: SharedString,
+    resets: SharedString,
+    palette: Palette,
+}
+
+impl Render for QuotaTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        div()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(rgba(p.stroke_strong))
+            .bg(rgb(p.surface_card))
+            .shadow_md()
+            .px(px(8.0))
+            .py(px(5.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(p.text_primary))
+                    .child(self.summary.clone()),
+            )
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(rgb(p.text_secondary))
+                    .child(self.resets.clone()),
+            )
+    }
+}
+
 fn window_row(
-    view: &FlyoutView,
     p: &Palette,
     usage: &Usage,
     window: &QuotaWindow,
     index: usize,
     metric: Metric,
     now: chrono::DateTime<chrono::Utc>,
-    this: WeakEntity<FlyoutView>,
 ) -> Stateful<Div> {
     let tone = tone(window);
     let color = bar_color(p, tone);
     let percent = window_percent(window, metric);
     let fraction = (percent / 100.0).clamp(0.0, 1.0);
-    let hovered = view
-        .hovered
-        .as_ref()
-        .is_some_and(|(provider, id)| provider == usage.provider.id() && id == &window.id);
     let reset = countdown(window.resets_at, now);
     let clock = format::clock(window.resets_at);
     let provider = usage.provider;
-    let window_id = window.id.clone();
     let id = ElementId::named_usize(format!("window-{}-{}", provider.id(), window.id), index);
-    let hover_this = this.clone();
-    let hover_provider = provider;
-    let hover_id = window_id.clone();
+    let used = window.used_percent.round();
+    let left = window.remaining_percent.round();
+    let tip_summary: SharedString = format!("Used {used}% · Left {left}%").into();
+    let tip_resets: SharedString = clock
+        .as_ref()
+        .map(|clock| format!("Resets {clock}"))
+        .or_else(|| reset.as_ref().map(|reset| format!("Resets in {reset}")))
+        .unwrap_or_else(|| "No reset time reported".to_string())
+        .into();
+    let tip_palette = *p;
 
-    let mut row = div()
+    div()
         .id(id)
         .w_full()
         .flex()
         .flex_col()
         .gap(px(3.5))
         .py(px(3.0))
-        .on_hover(move |hovered, _window, cx| {
-            let _ = hover_this.update(cx, |this, cx| {
-                if *hovered {
-                    this.set_hover(
-                        Some((hover_provider.id().to_string(), hover_id.clone())),
-                        cx,
-                    );
-                } else {
-                    this.clear_hover_if(hover_provider.id(), &hover_id, cx);
-                }
-            });
+        .tooltip(move |_window, cx| {
+            let summary = tip_summary.clone();
+            let resets = tip_resets.clone();
+            cx.new(move |_| QuotaTooltip {
+                summary,
+                resets,
+                palette: tip_palette,
+            })
+            .into()
         })
         .child(
             div()
@@ -217,42 +250,7 @@ fn window_row(
                             .child(amount),
                     )
                 }),
-        );
-
-    if hovered {
-        let used = window.used_percent.round();
-        let left = window.remaining_percent.round();
-        let resets = clock
-            .map(|clock| format!("Resets {clock}"))
-            .or_else(|| reset.map(|reset| format!("Resets in {reset}")))
-            .unwrap_or_else(|| "No reset time reported".to_string());
-        row = row.child(
-            div()
-                .w_full()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(rgba(p.stroke))
-                .bg(rgb(p.surface_muted))
-                .px(px(7.0))
-                .py(px(5.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(p.text_secondary))
-                        .child(format!("Used {used}% · Left {left}%")),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(rgb(p.text_tertiary))
-                        .child(resets),
-                ),
-        );
-    }
-    row
+        )
 }
 
 fn error_bar(p: &Palette, usage: &Usage) -> Option<Div> {
@@ -267,12 +265,10 @@ fn error_bar(p: &Palette, usage: &Usage) -> Option<Div> {
 }
 
 fn provider_section(
-    view: &FlyoutView,
     p: &Palette,
     usage: &Usage,
     now: chrono::DateTime<chrono::Utc>,
     metric: Metric,
-    this: WeakEntity<FlyoutView>,
 ) -> Div {
     let mut section = div()
         .w_full()
@@ -288,16 +284,7 @@ fn provider_section(
             .child(text("Waiting for the first reading…", 11.0, p.text_secondary).py(px(3.0)));
     }
     for (index, window) in usage.windows.iter().enumerate() {
-        section = section.child(window_row(
-            view,
-            p,
-            usage,
-            window,
-            index,
-            metric,
-            now,
-            this.clone(),
-        ));
+        section = section.child(window_row(p, usage, window, index, metric, now));
     }
     section
 }
@@ -457,7 +444,7 @@ pub fn render(
                     .flex_col()
                     .gap(px(6.0))
                     .child(back)
-                    .child(provider_section(view, p, usage, now, metric, this))
+                    .child(provider_section(p, usage, now, metric))
                     .into_any_element();
             }
         }
@@ -473,7 +460,7 @@ pub fn render(
         if index > 0 {
             list = list.child(div().w_full().py(px(7.0)).child(crate::views::hairline(p)));
         }
-        list = list.child(provider_section(view, p, usage, now, metric, this.clone()));
+        list = list.child(provider_section(p, usage, now, metric));
     }
     list.into_any_element()
 }

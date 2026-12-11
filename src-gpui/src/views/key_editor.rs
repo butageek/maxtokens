@@ -258,7 +258,7 @@ pub fn render(
             can_test,
         );
         let test = if can_test {
-            test.on_click(move |_, _window, cx| {
+            test.on_click(move |_, window, cx| {
                 let key = test_raw.clone();
                 let state = std::sync::Arc::clone(&test_state);
                 let weak = test_this.clone();
@@ -272,13 +272,16 @@ pub fn render(
                 let task = cx
                     .background_executor()
                     .spawn(async move { state.host.test_key(provider, &key) });
-                cx.spawn(async move |cx| {
-                    let result = task.await;
-                    let _ = weak.update_in(cx, |view, window, cx| {
-                        view.finish_test(provider, result, window, cx)
-                    });
-                })
-                .detach();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = cx.update(|window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                view.finish_test(provider, result, window, cx)
+                            });
+                        });
+                    })
+                    .detach();
             })
         } else {
             test
@@ -300,7 +303,7 @@ pub fn render(
             true,
         );
         let save = if can_save {
-            save.on_click(move |_, _window, cx| {
+            save.on_click(move |_, window, cx| {
                 let key = save_raw.trim().to_string();
                 let state = std::sync::Arc::clone(&save_state);
                 let weak = save_this.clone();
@@ -331,13 +334,16 @@ pub fn render(
                         .map_err(|e| e.to_string())?;
                     state.host.reconfigure().map_err(|e| e.to_string())
                 });
-                cx.spawn(async move |cx| {
-                    let result = task.await;
-                    let _ = weak.update_in(cx, |view, window, cx| {
-                        view.finish_save(provider, result, window, cx)
-                    });
-                })
-                .detach();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = cx.update(|window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                view.finish_save(provider, result, window, cx)
+                            });
+                        });
+                    })
+                    .detach();
             })
         } else {
             save.opacity(0.55)
@@ -351,7 +357,7 @@ pub fn render(
             stored && !editor.saving,
         );
         let remove = if stored && !editor.saving {
-            remove.on_click(move |_, _window, cx| {
+            remove.on_click(move |_, window, cx| {
                 let state = std::sync::Arc::clone(&remove_state);
                 let weak = remove_this.clone();
                 let _ = weak.update(cx, |view, cx| {
@@ -369,13 +375,16 @@ pub fn render(
                         .map_err(|e| e.to_string())?;
                     state.host.reconfigure().map_err(|e| e.to_string())
                 });
-                cx.spawn(async move |cx| {
-                    let result = task.await;
-                    let _ = weak.update_in(cx, |view, window, cx| {
-                        view.finish_remove(provider, result, window, cx)
-                    });
-                })
-                .detach();
+                window
+                    .spawn(cx, async move |cx| {
+                        let result = task.await;
+                        let _ = cx.update(|window, cx| {
+                            let _ = weak.update(cx, |view, cx| {
+                                view.finish_remove(provider, result, window, cx)
+                            });
+                        });
+                    })
+                    .detach();
             })
         } else {
             remove

@@ -601,8 +601,8 @@ impl SettingsView {
                 prefs.theme == theme,
                 preview_swatch(p, theme),
             )
-            .on_click(move |_, _window, cx| {
-                let _ = weak.update_in(cx, |view, window, cx| view.set_theme(theme, window, cx));
+            .on_click(move |_, window, cx| {
+                let _ = weak.update(cx, |view, cx| view.set_theme(theme, window, cx));
             });
             theme_cards = theme_cards.child(card);
         }

@@ -24,8 +24,6 @@ pub struct FlyoutView {
     pub(crate) state: Arc<AppState>,
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
-    /// Provider id + window id under the cursor (inline hover detail).
-    pub(crate) hovered: Option<(String, String)>,
     /// The compact layout's drill-in provider.
     pub(crate) compact_detail: Option<Provider>,
     refreshing_since: Option<Instant>,
@@ -85,7 +83,6 @@ impl FlyoutView {
             state,
             focus,
             scroll,
-            hovered: None,
             compact_detail: None,
             refreshing_since: None,
             seen_prefs: u64::MAX,
@@ -148,7 +145,6 @@ impl FlyoutView {
             }
             AppEvent::HideFlyout => {
                 self.state.flyout_visible.store(false, Ordering::SeqCst);
-                self.hovered = None;
                 if let Some(flyout) = self.state.flyout.get() {
                     flyout.hide();
                     window.bounds_changed(cx);
@@ -254,29 +250,6 @@ impl FlyoutView {
         self.state.dismiss_flyout();
         settings_window::open(&self.state, cx);
         cx.notify();
-    }
-
-    pub(crate) fn set_hover(&mut self, key: Option<(String, String)>, cx: &mut Context<Self>) {
-        if self.hovered != key {
-            self.hovered = key;
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn clear_hover_if(
-        &mut self,
-        provider: &str,
-        window_id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .hovered
-            .as_ref()
-            .is_some_and(|(p, id)| p == provider && id == window_id)
-        {
-            self.hovered = None;
-            cx.notify();
-        }
     }
 
     pub(crate) fn open_compact_detail(&mut self, provider: Provider, cx: &mut Context<Self>) {

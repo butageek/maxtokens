@@ -105,6 +105,7 @@ pub struct TrayRuntime {
     hwnd: Hwnd,
     guid: GUID,
     version_4: AtomicBool,
+    menu_open: AtomicBool,
     app_tx: async_channel::Sender<AppEvent>,
     watchdog_tx: Sender<WatchdogEvent>,
     updater: Arc<Updater>,
@@ -123,10 +124,11 @@ impl TrayRuntime {
         updater: Arc<Updater>,
     ) -> TrayHandle {
         let task_created = taskbar_created_message();
-        if task_created != 0 {
-            unsafe {
+        unsafe {
+            if task_created != 0 {
                 let _ = ChangeWindowMessageFilterEx(hwnd.raw(), task_created, MSGFLT_ALLOW, None);
             }
+            let _ = ChangeWindowMessageFilterEx(hwnd.raw(), TRAY_MESSAGE, MSGFLT_ALLOW, None);
         }
         let exe = std::env::current_exe().unwrap_or_default();
         let guid = tray_guid(&exe);
@@ -152,6 +154,7 @@ impl TrayRuntime {
             hwnd,
             guid,
             version_4: AtomicBool::new(false),
+            menu_open: AtomicBool::new(false),
             app_tx,
             watchdog_tx,
             updater,
@@ -219,7 +222,9 @@ impl TrayRuntime {
         let v4 = self.version_4.load(Ordering::Relaxed);
         match event {
             WM_MOUSEMOVE | NIN_POPUPOPEN => {
-                let _ = self.watchdog_tx.send(WatchdogEvent::TrayEnter);
+                if !self.menu_open.load(Ordering::Relaxed) {
+                    let _ = self.watchdog_tx.send(WatchdogEvent::TrayEnter);
+                }
             }
             NIN_POPUPCLOSE => {
                 let _ = self.watchdog_tx.send(WatchdogEvent::TrayLeave);
@@ -270,6 +275,7 @@ impl TrayRuntime {
             }
         }
         let mut point = POINT::default();
+        self.menu_open.store(true, Ordering::SeqCst);
         unsafe {
             let _ = GetCursorPos(&mut point);
             let _ = SetForegroundWindow(hwnd);
@@ -285,6 +291,7 @@ impl TrayRuntime {
             .0;
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
             let _ = DestroyMenu(menu);
+            self.menu_open.store(false, Ordering::SeqCst);
             if command != 0 {
                 if let Some((_, action)) = ids.iter().find(|(id, _)| *id as i32 == command) {
                     self.dispatch_menu(action);
