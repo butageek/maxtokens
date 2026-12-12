@@ -45,12 +45,12 @@ pub const HOVER_OPEN: Duration = Duration::from_millis(100);
 /// The cursor has been outside both the icon and the panel this long: an
 /// unfocused flyout closes (long enough to cross from the icon to the
 /// panel, short enough to feel immediate).
-pub const LEAVE_CLOSE: Duration = Duration::from_millis(180);
+pub const LEAVE_CLOSE: Duration = Duration::from_millis(80);
 /// How often the watchdog polls the cursor while the flyout is shown. Short
 /// enough that the leave is noticed on the next tick: the close comes
 /// between [`LEAVE_CLOSE`] and `LEAVE_CLOSE + POLL` after the cursor is
 /// gone.
-pub const POLL: Duration = Duration::from_millis(50);
+pub const POLL: Duration = Duration::from_millis(25);
 /// Panel width, logical (CSS) px — the page lays out for exactly this.
 pub const WIDTH: f64 = 312.0;
 /// Height bounds, logical px: never less than a header and one line, never
