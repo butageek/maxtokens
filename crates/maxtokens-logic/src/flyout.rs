@@ -38,18 +38,21 @@
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// Hovering the tray icon this long opens the flyout (no focus).
-pub const HOVER_OPEN: Duration = Duration::from_millis(250);
+/// Hovering the tray icon this long opens the flyout (no focus). Short
+/// enough that the panel feels like it follows the pointer — the tray's own
+/// hover delay is already gone by the time this fires.
+pub const HOVER_OPEN: Duration = Duration::from_millis(100);
 /// The cursor has been outside both the icon and the panel this long: an
 /// unfocused flyout closes (long enough to cross from the icon to the
 /// panel, short enough to feel immediate).
-pub const LEAVE_CLOSE: Duration = Duration::from_millis(400);
-/// How often the watchdog polls the cursor while the flyout is shown. The
-/// close comes between [`LEAVE_CLOSE`] and `LEAVE_CLOSE + POLL` after the
-/// cursor is gone.
-pub const POLL: Duration = Duration::from_millis(150);
+pub const LEAVE_CLOSE: Duration = Duration::from_millis(180);
+/// How often the watchdog polls the cursor while the flyout is shown. Short
+/// enough that the leave is noticed on the next tick: the close comes
+/// between [`LEAVE_CLOSE`] and `LEAVE_CLOSE + POLL` after the cursor is
+/// gone.
+pub const POLL: Duration = Duration::from_millis(50);
 /// Panel width, logical (CSS) px — the page lays out for exactly this.
-pub const WIDTH: f64 = 356.0;
+pub const WIDTH: f64 = 312.0;
 /// Height bounds, logical px: never less than a header and one line, never
 /// more than the work area less [`MARGIN`] top and bottom.
 pub const MIN_HEIGHT: f64 = 96.0;
@@ -468,7 +471,7 @@ mod tests {
     const PANEL: Rect = Rect {
         x: 1534,
         y: 639,
-        w: 356,
+        w: 312,
         h: 409,
     };
     const ICON: Rect = Rect {
@@ -527,25 +530,14 @@ mod tests {
         // On its way from the icon to the panel: nothing to close.
         assert_eq!(poll(&mut f, ON_PANEL, t0), Step::nothing());
         // Gone from both: the clock starts…
-        assert_eq!(
-            poll(&mut f, ELSEWHERE, t0 + Duration::from_millis(100)),
-            Step::nothing()
-        );
+        assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
         // …and runs for the grace, polled meanwhile.
         assert_eq!(
-            poll(&mut f, ELSEWHERE, t0 + Duration::from_millis(300)),
-            Step::nothing()
-        );
-        assert_eq!(
-            poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE),
+            poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE / 2),
             Step::nothing(),
-            "not yet: 300 → 400"
+            "not yet: half the grace"
         );
-        assert!(hides(poll(
-            &mut f,
-            ELSEWHERE,
-            t0 + LEAVE_CLOSE + Duration::from_millis(150)
-        )));
+        assert!(hides(poll(&mut f, ELSEWHERE, t0 + LEAVE_CLOSE)));
         assert!(!f.is_visible());
         // Hidden, a poll is nothing.
         assert_eq!(
@@ -598,25 +590,18 @@ mod tests {
         assert_eq!(poll(&mut f, ELSEWHERE, t0), Step::nothing());
         // Back on the panel before the grace is over: the clock is forgotten…
         assert_eq!(
-            poll(&mut f, ON_PANEL, t0 + Duration::from_millis(300)),
+            poll(&mut f, ON_PANEL, t0 + LEAVE_CLOSE / 2),
             Step::nothing()
         );
-        assert_eq!(
-            poll(&mut f, ON_PANEL, t0 + Duration::from_millis(600)),
-            Step::nothing()
-        );
+        let back = t0 + LEAVE_CLOSE;
+        assert_eq!(poll(&mut f, ON_PANEL, back), Step::nothing());
         // …and starts afresh when the cursor is gone again.
-        let gone = t0 + Duration::from_millis(600);
-        assert_eq!(poll(&mut f, ELSEWHERE, gone), Step::nothing());
+        assert_eq!(poll(&mut f, ELSEWHERE, back), Step::nothing());
         assert_eq!(
-            poll(&mut f, ELSEWHERE, gone + Duration::from_millis(399)),
+            poll(&mut f, ELSEWHERE, back + LEAVE_CLOSE / 2),
             Step::nothing()
         );
-        assert!(hides(poll(
-            &mut f,
-            ELSEWHERE,
-            gone + Duration::from_millis(400)
-        )));
+        assert!(hides(poll(&mut f, ELSEWHERE, back + LEAVE_CLOSE)));
     }
 
     #[test]
@@ -788,13 +773,10 @@ mod tests {
         assert!(!f.on_icon, "the poll corrected the flag");
         // The pointer back on the icon (no `tray_enter` either) holds it
         // and forgets the clock…
-        assert_eq!(
-            poll(&mut f, ON_ICON, t0 + Duration::from_millis(150)),
-            Step::nothing()
-        );
+        assert_eq!(poll(&mut f, ON_ICON, t0 + LEAVE_CLOSE / 2), Step::nothing());
         assert!(f.is_visible());
         // …which starts afresh when the cursor is gone again.
-        let gone = t0 + Duration::from_millis(300);
+        let gone = t0 + LEAVE_CLOSE;
         assert_eq!(poll(&mut f, ELSEWHERE, gone), Step::nothing());
         assert!(hides(poll(&mut f, ELSEWHERE, gone + LEAVE_CLOSE)));
     }

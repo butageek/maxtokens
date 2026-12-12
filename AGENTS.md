@@ -85,10 +85,10 @@ once at startup and never destroyed. Hiding/showing is `ShowWindow` /
   subclassed with `SetWindowSubclass`; `WM_MOUSEACTIVATE` returns
   `MA_NOACTIVATE`. A click inside turns passive off (`Pin`) and brings it to
   the foreground. `SetForegroundWindow` is only used for click/tray-menu open.
-- **Hover rules:** `shell/watchdog.rs` polls the cursor every 150 ms while
+- **Hover rules:** `shell/watchdog.rs` polls the cursor every 50 ms while
   shown (panel's *outer* rect, tray icon rect, `GetForegroundWindow`) and
-  feeds `maxtokens_logic::flyout::Flyout`: 250 ms hover-open (`HOVER_OPEN`),
-  400 ms leave grace (`LEAVE_CLOSE`), left-click toggle, Esc, outside click,
+  feeds `maxtokens_logic::flyout::Flyout`: 100 ms hover-open (`HOVER_OPEN`),
+  180 ms leave grace (`LEAVE_CLOSE`), left-click toggle, Esc, outside click,
   right-click-tray dismiss. Tray enter/leave/click wake it immediately; the
   poll covers the signals Windows does not send (no blur on a no-activate
   window; tray leave only after a second move).
@@ -99,7 +99,7 @@ once at startup and never destroyed. Hiding/showing is `ShowWindow` /
   monitor work area clips the content (the root is `overflow_y_scroll`).
 - **Mixed-DPI:** the icon's monitor supplies the work area and
   `GetDpiForMonitor` scale; placement is in physical pixels, the content stays
-  356 logical px wide (`flyout::WIDTH`). The window is layered/topmost and
+  312 logical px wide (`flyout::WIDTH`). The window is layered/topmost and
   never takes a taskbar slot.
 - **First run** (no key anywhere) opens the flyout 700 ms after the tray comes
   up. The tray's Open, a second launch and the Start menu open it with focus.
@@ -315,9 +315,9 @@ build:
    old process cleanly (no ghost tray icon).
 2. **Idle RAM** in Task Manager: target **< 35 MB** (the WebView2 app was
    ~120 MB+). No `msedgewebview2.exe` child process.
-3. **Hover** the tray icon: flyout appears after ~250 ms without taking focus
+3. **Hover** the tray icon: flyout appears after ~100 ms without taking focus
    from the active app; no white flash; rounded corners; leave → closes after
-   ~400 ms.
+   ~180 ms.
 4. **Click** the icon: opens with focus; clicking inside pins it; Esc,
    clicking outside, clicking the icon again, and right-clicking the tray all
    dismiss it.

@@ -297,7 +297,7 @@ fn boot(
             // `initial_placement` (`show: false` keeps the HWND hidden).
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 point(px(0.0), px(0.0)),
-                size(px(WIDTH as f32), px(320.0)),
+                size(px(WIDTH as f32), px(260.0)),
             ))),
             titlebar: Some(TitlebarOptions {
                 title: Some(FLYOUT_TITLE.into()),

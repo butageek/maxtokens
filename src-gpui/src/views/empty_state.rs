@@ -17,22 +17,22 @@ pub fn render(
     let key_error = state.keys_error();
     let mut card = div()
         .w_full()
-        .py(px(10.0))
+        .py(px(8.0))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(8.0))
-        .child(img("icon.png").size(px(46.0)).rounded(px(10.0)))
+        .gap(px(6.0))
+        .child(img("icon.png").size(px(38.0)).rounded(px(8.0)))
         .child(
             div()
-                .text_size(px(14.0))
+                .text_size(px(13.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.text_primary))
                 .child("See your limits before you hit them"),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(px(11.5))
                 .text_color(rgb(p.text_secondary))
                 .text_center()
                 .child(
@@ -85,11 +85,11 @@ pub fn waiting(state: &AppState, p: &Palette) -> AnyElement {
         .join(", ");
     div()
         .w_full()
-        .py(px(18.0))
+        .py(px(14.0))
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(6.0))
+        .gap(px(4.0))
         .child(
             div()
                 .text_size(px(13.0))

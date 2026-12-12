@@ -70,7 +70,13 @@ pub fn status_dot(color: u32, diameter: f32) -> Div {
 /// UI used. z.ai keeps the ink tile of its own brand; OpenCode uses the quiet
 /// bordered document tile.
 pub fn provider_tile(p: &Palette, provider: Provider, size: f32) -> Div {
-    let radius = if size >= 30.0 { 8.0 } else { 6.0 };
+    let radius = if size >= 30.0 {
+        8.0
+    } else if size >= 22.0 {
+        6.0
+    } else {
+        4.5
+    };
     let glyph = size * 0.62;
     match provider {
         Provider::Zai => div()

@@ -66,7 +66,7 @@ impl FlyoutWindow {
             tray,
             app_tx,
             watchdog_tx,
-            height: Mutex::new(320.0),
+            height: Mutex::new(260.0),
             visible: AtomicBool::new(false),
             passive: AtomicBool::new(true),
             fade_gen: AtomicU64::new(0),

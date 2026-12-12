@@ -1,6 +1,6 @@
 //! The flyout's single clock.
 //!
-//! A 150 ms cursor poll against the panel's outer rect, the tray icon's rect
+//! A 50 ms cursor poll against the panel's outer rect, the tray icon's rect
 //! and `GetForegroundWindow` feeds `maxtokens_logic::flyout::Flyout`.
 //!
 //! This thread ONLY performs read-only Win32 queries and owns the pure

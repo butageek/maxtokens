@@ -32,76 +32,68 @@ fn dot_color(p: &Palette, status: DotStatus) -> u32 {
 fn plan_badge(p: &Palette, plan: &str) -> Div {
     div()
         .flex_none()
-        .h(px(16.0))
-        .px(px(5.0))
-        .rounded(px(4.0))
+        .h(px(15.0))
+        .px(px(4.5))
+        .rounded(px(3.5))
         .bg(rgba(p.brand_tint))
         .flex()
         .items_center()
-        .text_size(px(9.5))
+        .text_size(px(9.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(p.primary))
         .child(plan.to_string())
 }
 
+/// One line: the mark, the provider's name, its plan, then the presence dot
+/// and a two-word freshness note. The full wording stays in the tooltip.
 fn header(p: &Palette, usage: &Usage, now: chrono::DateTime<chrono::Utc>) -> Div {
     let status = dot_status(usage, now);
-    let freshness = updated_phrase(usage.fetched_at, now).or_else(|| {
-        usage
-            .error
-            .as_ref()
-            .map(|_| "last attempt failed".to_string())
-    });
+    let fresh = updated_phrase(usage.fetched_at, now);
+    let stale = is_stale(usage, now);
+    let note = match status {
+        DotStatus::Ok => fresh.unwrap_or_else(|| dot_label(status).to_string()),
+        DotStatus::Error if fresh.is_none() => "failed".to_string(),
+        DotStatus::Error => "error".to_string(),
+        DotStatus::Waiting => "waiting".to_string(),
+        DotStatus::Warn => match fresh {
+            Some(fresh) if stale => format!("{fresh} · stale"),
+            Some(fresh) => fresh,
+            None => dot_label(status).to_string(),
+        },
+    };
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .child(provider_tile(p, usage.provider, 24.0))
+        .gap(px(6.0))
         .child(
             div()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex()
-                .flex_col()
-                .gap(px(1.0))
+                .items_center()
+                .gap(px(6.0))
+                .child(provider_tile(p, usage.provider, 18.0))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text_primary))
-                                .child(usage.name.clone()),
-                        )
-                        .when_some(usage.plan.clone(), |this, plan| {
-                            this.child(plan_badge(p, &plan))
-                        }),
+                        .min_w(px(0.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text_primary))
+                        .truncate()
+                        .child(usage.name.clone()),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .child(status_dot(dot_color(p, status), 5.5))
-                        .child(text(
-                            {
-                                let mut label = dot_label(status).to_string();
-                                if let Some(fresh) = freshness {
-                                    label.push_str(" · ");
-                                    label.push_str(&fresh);
-                                }
-                                if is_stale(usage, now) {
-                                    label.push_str(" · stale");
-                                }
-                                label
-                            },
-                            10.0,
-                            p.text_tertiary,
-                        )),
-                ),
+                .when_some(usage.plan.clone(), |this, plan| {
+                    this.child(plan_badge(p, &plan))
+                }),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(status_dot(dot_color(p, status), 5.0))
+                .child(text(note, 10.0, p.text_tertiary)),
         )
 }
 
@@ -173,8 +165,8 @@ fn window_row(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(3.5))
-        .py(px(3.0))
+        .gap(px(3.0))
+        .py(px(1.5))
         .tooltip(move |_window, cx| {
             let summary = tip_summary.clone();
             let resets = tip_resets.clone();
@@ -189,56 +181,27 @@ fn window_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .text_size(px(12.0))
-                        .text_color(rgb(p.text_primary))
-                        .child(window.label.clone()),
-                )
-                .when(is_limited(window), |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(15.0))
-                            .px(px(4.0))
-                            .rounded(px(3.0))
-                            .bg(rgba(p.danger_bg))
-                            .border_1()
-                            .border_color(rgba(p.danger_border))
-                            .text_size(px(9.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.danger_fg))
-                            .child("LIMITED"),
-                    )
-                })
+                .gap(px(5.0))
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(color))
-                        .child(percent_text(percent)),
-                ),
-        )
-        .child(quota_bar(p, fraction, color, 5.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text_primary))
+                        .child(window.label.clone()),
+                )
                 .child(
                     div()
                         .flex_1()
                         .min_w(px(0.0))
+                        .truncate()
                         .text_size(px(10.0))
                         .text_color(rgb(p.text_tertiary))
                         .child(match (&reset, &clock) {
+                            (Some(reset), _) if reset == "now" => "resets now".to_string(),
                             (Some(reset), _) => format!("resets in {reset}"),
                             (None, Some(clock)) => format!("resets {clock}"),
-                            (None, None) => "no reset time".to_string(),
+                            (None, None) => String::new(),
                         }),
                 )
                 .when_some(amount(window), |this, amount| {
@@ -249,8 +212,36 @@ fn window_row(
                             .text_color(rgb(p.text_tertiary))
                             .child(amount),
                     )
-                }),
+                })
+                .when(is_limited(window), |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .h(px(14.0))
+                            .px(px(3.5))
+                            .rounded(px(3.0))
+                            .bg(rgba(p.danger_bg))
+                            .border_1()
+                            .border_color(rgba(p.danger_border))
+                            .flex()
+                            .items_center()
+                            .text_size(px(8.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.danger_fg))
+                            .child("LIMITED"),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(color))
+                        .text_right()
+                        .child(percent_text(percent)),
+                ),
         )
+        .child(quota_bar(p, fraction, color, 4.0))
 }
 
 fn error_bar(p: &Palette, usage: &Usage) -> Option<Div> {
@@ -274,7 +265,7 @@ fn provider_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(4.0))
         .child(header(p, usage, now));
     if let Some(error) = error_bar(p, usage) {
         section = section.child(error);
@@ -309,15 +300,16 @@ fn compact_row(
         .w_full()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .py(px(6.0))
+        .gap(px(7.0))
+        .py(px(4.5))
+        .px(px(4.0))
         .rounded(px(6.0))
         .cursor_pointer()
         .hover(move |this| this.bg(rgba(p.hover)))
         .on_click(move |_, _window, cx| {
             let _ = open_this.update(cx, |this, cx| this.open_compact_detail(provider, cx));
         })
-        .child(provider_tile(p, usage.provider, 24.0))
+        .child(provider_tile(p, usage.provider, 20.0))
         .child(
             div()
                 .flex_1()
@@ -334,12 +326,13 @@ fn compact_row(
                             div()
                                 .flex_1()
                                 .min_w(px(0.0))
-                                .text_size(px(12.0))
+                                .truncate()
+                                .text_size(px(11.5))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(p.text_primary))
                                 .child(usage.name.clone()),
                         )
-                        .child(status_dot(dot_color(p, status), 5.0)),
+                        .child(status_dot(dot_color(p, status), 4.5)),
                 )
                 .child(
                     div()
@@ -348,7 +341,7 @@ fn compact_row(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(px(9.5))
                                 .text_color(rgb(p.text_tertiary))
                                 .child(match reset {
                                     Some(reset) => format!("resets in {reset}"),
@@ -360,7 +353,7 @@ fn compact_row(
                         .when_some(tight.and_then(amount), |this, amount| {
                             this.child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(px(9.5))
                                     .text_color(rgb(p.text_tertiary))
                                     .child(amount),
                             )
@@ -370,15 +363,15 @@ fn compact_row(
         .child(
             div()
                 .flex_none()
-                .w(px(54.0))
+                .w(px(50.0))
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
-                .child(quota_bar(p, percent / 100.0, color, 4.0))
+                .child(quota_bar(p, percent / 100.0, color, 3.5))
                 .child(
                     div()
                         .text_size(px(10.0))
-                        .font_weight(FontWeight::MEDIUM)
+                        .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(color))
                         .text_right()
                         .child(percent_text(percent)),
@@ -423,9 +416,9 @@ pub fn render(
                     .flex()
                     .items_center()
                     .gap(px(3.0))
-                    .h(px(24.0))
+                    .h(px(20.0))
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(px(10.5))
                     .text_color(rgb(p.text_secondary))
                     .hover(move |this| this.text_color(rgb(p.text_primary)))
                     .on_click(move |_, _window, cx| {
@@ -434,7 +427,7 @@ pub fn render(
                     .child(
                         svg()
                             .data(ICON_BACK)
-                            .size(px(12.0))
+                            .size(px(11.0))
                             .text_color(rgb(p.text_secondary)),
                     )
                     .child("All providers");
@@ -442,7 +435,7 @@ pub fn render(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(back)
                     .child(provider_section(p, usage, now, metric))
                     .into_any_element();
@@ -458,7 +451,7 @@ pub fn render(
     let mut list = div().w_full().flex().flex_col();
     for (index, usage) in readings.iter().enumerate() {
         if index > 0 {
-            list = list.child(div().w_full().py(px(7.0)).child(crate::views::hairline(p)));
+            list = list.child(div().w_full().py(px(5.0)).child(crate::views::hairline(p)));
         }
         list = list.child(provider_section(p, usage, now, metric));
     }

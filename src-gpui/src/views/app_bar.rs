@@ -1,6 +1,11 @@
 //! The flyout's top bar: brand, Left/Used metric toggle, Refresh (spinner
 //! while a refresh is in flight), Settings, and the Detailed/Compact tabs.
+//!
+//! The bar is sized for the flyout's 312 px surface, so it carries its own
+//! compact toggle and icon buttons; the shared [`crate::views::segmented`]
+//! and [`crate::views::icon_button`] keep their roomier size for Settings.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::prelude::*;
@@ -8,9 +13,30 @@ use gpui_kit::*;
 use maxtokens_logic::prefs::{Layout, Metric};
 
 use crate::theme::Palette;
-use crate::views::{icon_button, segmented, ICON_REFRESH, ICON_SETTINGS};
+use crate::views::{ICON_REFRESH, ICON_SETTINGS};
 
 use super::flyout_window::FlyoutView;
+
+/// A 22 px, 5 px-radius icon button with a 13 px glyph.
+fn compact_icon_button(
+    p: &Palette,
+    id: &'static str,
+    icon: &'static [u8],
+    tint: u32,
+) -> Stateful<Div> {
+    let hover = p.hover;
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(22.0))
+        .rounded(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |this| this.bg(rgba(hover)))
+        .child(svg().data(icon).size(px(13.0)).text_color(rgb(tint)))
+}
 
 fn refresh_button(p: &Palette, refreshing: bool, this: WeakEntity<FlyoutView>) -> Stateful<Div> {
     let hover = p.hover;
@@ -18,7 +44,7 @@ fn refresh_button(p: &Palette, refreshing: bool, this: WeakEntity<FlyoutView>) -
     let icon = if refreshing {
         svg()
             .data(ICON_REFRESH)
-            .size(px(14.0))
+            .size(px(13.0))
             .text_color(rgb(tint))
             .with_animation(
                 ("refresh-spinner", 0usize),
@@ -29,15 +55,15 @@ fn refresh_button(p: &Palette, refreshing: bool, this: WeakEntity<FlyoutView>) -
     } else {
         svg()
             .data(ICON_REFRESH)
-            .size(px(14.0))
+            .size(px(13.0))
             .text_color(rgb(tint))
             .into_any_element()
     };
     div()
         .id("refresh")
         .flex_none()
-        .size(px(26.0))
-        .rounded(px(6.0))
+        .size(px(22.0))
+        .rounded(px(5.0))
         .flex()
         .items_center()
         .justify_center()
@@ -47,6 +73,62 @@ fn refresh_button(p: &Palette, refreshing: bool, this: WeakEntity<FlyoutView>) -
         .on_click(move |_, _window, cx| {
             let _ = this.update(cx, |this, cx| this.refresh(cx));
         })
+}
+
+/// A two-option toggle at the flyout's scale: 18 px tall segments, 10.5 px
+/// labels, a 5 px outer radius. Same behaviour as [`crate::views::segmented`].
+fn compact_toggle(
+    p: &Palette,
+    id_prefix: &'static str,
+    options: &[(&'static str, bool)],
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_select = Rc::new(on_select);
+    let mut row = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .p(px(1.5))
+        .rounded(px(5.0))
+        .bg(rgb(p.surface_muted))
+        .gap(px(1.0));
+    for (index, (label, active)) in options.iter().copied().enumerate() {
+        let on_select = Rc::clone(&on_select);
+        let active_bg = p.surface;
+        let hover = p.hover;
+        let ink = if active {
+            p.text_primary
+        } else {
+            p.text_secondary
+        };
+        row = row.child(
+            div()
+                .id((id_prefix, index))
+                .h(px(18.0))
+                .px(px(6.0))
+                .rounded(px(3.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .text_size(px(10.5))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(ink))
+                .when(active, move |this| {
+                    this.bg(rgb(active_bg))
+                        .border_1()
+                        .border_color(rgba(p.stroke))
+                })
+                .when(!active, move |this| this.hover(move |s| s.bg(rgba(hover))))
+                .child(label)
+                .on_click(move |_, window, cx| on_select(index, window, cx)),
+        );
+    }
+    row
 }
 
 fn layout_tab(
@@ -66,13 +148,13 @@ fn layout_tab(
     div()
         .id(("layout-tab", index))
         .flex_1()
-        .h(px(22.0))
-        .rounded(px(4.0))
+        .h(px(19.0))
+        .rounded(px(3.5))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_size(px(11.0))
+        .text_size(px(10.5))
         .font_weight(if active {
             FontWeight::MEDIUM
         } else {
@@ -104,7 +186,7 @@ pub fn render(view: &FlyoutView, p: &Palette, this: WeakEntity<FlyoutView>) -> A
         ("Used", prefs.metric == Metric::Used),
     ];
     let metric_this = this.clone();
-    let metric = segmented(p, "metric", &metric_options, move |index, _window, cx| {
+    let metric = compact_toggle(p, "metric", &metric_options, move |index, _window, cx| {
         let _ = metric_this.update(cx, |this, cx| {
             this.set_metric(
                 if index == 0 {
@@ -118,7 +200,7 @@ pub fn render(view: &FlyoutView, p: &Palette, this: WeakEntity<FlyoutView>) -> A
     });
 
     let settings_this = this.clone();
-    let settings = icon_button(p, "settings", ICON_SETTINGS, p.text_secondary).on_click(
+    let settings = compact_icon_button(p, "settings", ICON_SETTINGS, p.text_secondary).on_click(
         move |_, _window, cx| {
             let _ = settings_this.update(cx, |this, cx| this.open_settings(cx));
         },
@@ -143,16 +225,16 @@ pub fn render(view: &FlyoutView, p: &Palette, this: WeakEntity<FlyoutView>) -> A
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(7.0))
-                .child(img("icon.png").size(px(18.0)).rounded(px(4.0)))
+                .gap(px(5.0))
+                .child(img("icon.png").size(px(16.0)).rounded(px(4.0)))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text_primary))
                         .child("MaxTokens"),
@@ -166,8 +248,8 @@ pub fn render(view: &FlyoutView, p: &Palette, this: WeakEntity<FlyoutView>) -> A
             div()
                 .flex()
                 .w_full()
-                .p(px(2.0))
-                .rounded(px(6.0))
+                .p(px(1.5))
+                .rounded(px(5.0))
                 .bg(rgb(p.surface_muted))
                 .gap(px(1.0))
                 .child(detailed)

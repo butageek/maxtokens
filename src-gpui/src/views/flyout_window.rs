@@ -107,20 +107,27 @@ impl FlyoutView {
                         let focus_handle = self.focus.clone();
                         cx.spawn_in(window, async move |_this, cx| {
                             // Let GPUI paint the first frame at alpha 0, then
-                            // fade in on the UI thread (Argus pattern).
-                            for step in 1..=6u16 {
+                            // fade in on the UI thread (Argus pattern) in three
+                            // quick steps — ~36 ms in total, so the panel is
+                            // fully opaque before the pointer can reach it.
+                            for alpha in [96u8, 192] {
                                 cx.background_executor()
-                                    .timer(Duration::from_millis(16))
+                                    .timer(Duration::from_millis(12))
                                     .await;
                                 if flyout.fade_gen() != fade_gen {
                                     return;
                                 }
-                                let alpha = (step * 255 / 6) as u8;
                                 let _ = cx.update(|_window, _cx| {
                                     if flyout.fade_gen() == fade_gen {
                                         flyout.set_alpha(Some(alpha));
                                     }
                                 });
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(12))
+                                .await;
+                            if flyout.fade_gen() != fade_gen {
+                                return;
                             }
                             let _ = cx.update(|window, cx| {
                                 if flyout.fade_gen() != fade_gen {
@@ -295,7 +302,7 @@ impl Render for FlyoutView {
             .bg(rgb(palette.surface))
             .border_1()
             .border_color(rgba(palette.stroke))
-            .rounded(px(12.0))
+            .rounded(px(10.0))
             .overflow_hidden()
             .on_prepaint(move |bounds, window, cx| {
                 let height = f64::from(bounds.size.height);
@@ -311,10 +318,11 @@ impl Render for FlyoutView {
             .child(
                 div()
                     .w_full()
-                    .p(px(12.0))
+                    .px(px(10.0))
+                    .py(px(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
                     .child(app_bar::render(self, &palette, this.clone()))
                     .child(crate::views::hairline(&palette))
                     .child(body)

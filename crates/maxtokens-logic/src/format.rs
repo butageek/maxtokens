@@ -208,7 +208,7 @@ pub fn summarize(usage: &Usage) -> String {
 /// An error message for the flyout's one-liner: any URL shrinks to its host
 /// ("HTTP 503 from https://opencode.ai/inference/go/v1/usage: upstream
 /// unavailable" → "HTTP 503 from opencode.ai: upstream unavailable"). The path
-/// is noise at 356 px; the full text stays a tooltip away.
+/// is noise at 312 px; the full text stays a tooltip away.
 pub fn short_error(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
