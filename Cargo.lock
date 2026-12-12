@@ -3813,7 +3813,7 @@ dependencies = [
 
 [[package]]
 name = "maxtokens"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "async-channel",
  "chrono",
@@ -3829,7 +3829,7 @@ dependencies = [
 
 [[package]]
 name = "maxtokens-logic"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "chrono",
  "serde",
@@ -6889,7 +6889,7 @@ dependencies = [
 
 [[package]]
 name = "usage-cli"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "chrono",
  "clap",
@@ -6899,7 +6899,7 @@ dependencies = [
 
 [[package]]
 name = "usage-core"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "chrono",
  "keyring",

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/usage-core", "crates/usage-cli", "crates/maxtokens-logic", "src-gpui"]
 
 [workspace.package]
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 rust-version = "1.100"
 license = "MIT"
