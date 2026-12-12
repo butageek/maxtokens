@@ -21,6 +21,7 @@ use std::sync::Mutex;
 
 use gpui_kit::Window;
 use maxtokens_logic::flyout::Rect;
+use maxtokens_logic::prefs::Bounds as SavedBounds;
 use raw_window_handle::RawWindowHandle;
 use windows::core::{BOOL, HSTRING};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
@@ -36,11 +37,12 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
-    WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
+    IsWindowVisible, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_RESTORE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 
 static DEBUG_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -337,9 +339,75 @@ pub fn place_window(hwnd: Hwnd, x: i32, y: i32, client_w: i32, client_h: i32, sh
     }
 }
 
-pub fn show_no_activate(hwnd: Hwnd) {
+/// Places a normal (non-topmost) window's client rect at `bounds` (logical
+/// screen coordinates scaled by `scale`) using `SetWindowPos` rather than
+/// `SetWindowPlacement`, avoiding the top-taskbar workspace-coordinate offset.
+pub fn place_normal_window(hwnd: Hwnd, bounds: SavedBounds, scale: f64, show: bool) {
+    let client_x = (bounds.x * scale).round() as i32;
+    let client_y = (bounds.y * scale).round() as i32;
+    let client_w = (bounds.width * scale).round() as i32;
+    let client_h = (bounds.height * scale).round() as i32;
+    // Move once before reading the frame so a cross-DPI transition uses the
+    // target monitor's border metrics.
+    let frame = frame_rect(hwnd);
+    move_window(hwnd, client_x - frame.left, client_y - frame.top);
+    let frame = frame_rect(hwnd);
+    let mut flags = SWP_NOZORDER;
+    if show {
+        flags |= SWP_SHOWWINDOW;
+    } else {
+        flags |= SWP_NOACTIVATE;
+    }
     unsafe {
-        let _ = ShowWindow(hwnd.raw(), SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd.raw(),
+            None,
+            client_x - frame.left,
+            client_y - frame.top,
+            client_w + frame.left + frame.right,
+            client_h + frame.top + frame.bottom,
+            flags,
+        );
+    }
+}
+
+/// Restores a minimized window if needed and brings it to the foreground.
+pub fn restore_and_activate(hwnd: Hwnd) {
+    unsafe {
+        if IsIconic(hwnd.raw()).as_bool() {
+            let _ = ShowWindow(hwnd.raw(), SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd.raw());
+    }
+}
+
+/// Current client rect in logical screen coordinates, or `None` while the
+/// window is hidden or minimized (so bogus coordinates are never persisted).
+pub fn client_bounds_logical(hwnd: Hwnd) -> Option<SavedBounds> {
+    unsafe {
+        if !IsWindowVisible(hwnd.raw()).as_bool() || IsIconic(hwnd.raw()).as_bool() {
+            return None;
+        }
+        let mut client = RECT::default();
+        if GetClientRect(hwnd.raw(), &mut client).is_err() {
+            return None;
+        }
+        let mut origin = POINT { x: 0, y: 0 };
+        if !ClientToScreen(hwnd.raw(), &mut origin).as_bool() {
+            return None;
+        }
+        let w = client.right - client.left;
+        let h = client.bottom - client.top;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let scale = scale_at(origin.x + w / 2, origin.y + h / 2);
+        Some(SavedBounds {
+            x: (f64::from(origin.x) / scale).round(),
+            y: (f64::from(origin.y) / scale).round(),
+            width: (f64::from(w) / scale).round(),
+            height: (f64::from(h) / scale).round(),
+        })
     }
 }
 

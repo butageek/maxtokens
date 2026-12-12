@@ -21,6 +21,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::flyout::Rect;
+
+/// Default and minimum logical dimensions for the Settings window.
+pub const SETTINGS_DEFAULT: (f64, f64) = (620.0, 580.0);
+pub const SETTINGS_MIN: (f64, f64) = (500.0, 460.0);
+
 /// Directory under `%APPDATA%`.
 pub const APP_DIR: &str = "MaxTokens";
 /// File inside [`APP_DIR`].
@@ -93,6 +99,58 @@ pub struct Bounds {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// Resolves the Settings window's client bounds in logical screen coordinates
+/// against a monitor's work area (`work`, physical px) and DPI `scale`.
+///
+/// * If `saved` is valid and lies entirely inside the logical work area, it is
+///   restored as-is.
+/// * Otherwise (first open, disconnected monitor, or bounds clipped/pushed off
+///   the work area), the window is centered cleanly inside the work area.
+pub fn resolve_settings_bounds(saved: Option<Bounds>, work: Rect, scale: f64) -> Bounds {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let work_x = f64::from(work.x) / scale;
+    let work_y = f64::from(work.y) / scale;
+    let work_w = (f64::from(work.w) / scale).max(SETTINGS_MIN.0);
+    let work_h = (f64::from(work.h) / scale).max(SETTINGS_MIN.1);
+
+    if let Some(b) = saved {
+        let valid = b.x.is_finite()
+            && b.y.is_finite()
+            && b.width.is_finite()
+            && b.height.is_finite()
+            && b.width >= SETTINGS_MIN.0
+            && b.height >= SETTINGS_MIN.1
+            && b.width <= work_w
+            && b.height <= work_h;
+        let inside = b.x >= work_x
+            && b.y >= work_y
+            && b.x + b.width <= work_x + work_w
+            && b.y + b.height <= work_y + work_h;
+        if valid && inside {
+            return b;
+        }
+    }
+
+    let width = saved
+        .filter(|b| b.width.is_finite() && b.width >= SETTINGS_MIN.0)
+        .map_or(SETTINGS_DEFAULT.0, |b| b.width)
+        .min(work_w);
+    let height = saved
+        .filter(|b| b.height.is_finite() && b.height >= SETTINGS_MIN.1)
+        .map_or(SETTINGS_DEFAULT.1, |b| b.height)
+        .min(work_h);
+    Bounds {
+        x: (work_x + (work_w - width) / 2.0).round(),
+        y: (work_y + (work_h - height) / 2.0).round(),
+        width: width.round(),
+        height: height.round(),
+    }
 }
 
 /// Everything persisted in `settings.json`.
@@ -318,5 +376,88 @@ mod tests {
         if let Some(path) = Prefs::path() {
             assert!(path.ends_with(Path::new(APP_DIR).join(FILE_NAME)));
         }
+    }
+
+    #[test]
+    fn settings_bounds_center_when_missing_or_clipped_and_preserve_when_inside() {
+        // 4K monitor at 150% with a 72 px (48 logical px) top taskbar.
+        let work = Rect {
+            x: 0,
+            y: 72,
+            w: 3840,
+            h: 2088,
+        };
+        // First open: centered inside logical work area (0, 48, 2560x1392).
+        assert_eq!(
+            resolve_settings_bounds(None, work, 1.5),
+            Bounds {
+                x: 970.0,
+                y: 454.0,
+                width: 620.0,
+                height: 580.0,
+            }
+        );
+        // Valid saved position inside the work area is preserved verbatim.
+        let inside = Bounds {
+            x: 320.0,
+            y: 180.0,
+            width: 640.0,
+            height: 600.0,
+        };
+        assert_eq!(resolve_settings_bounds(Some(inside), work, 1.5), inside);
+        // Corrupted/drifted bounds clipped past the bottom are re-centered.
+        let clipped_bottom = Bounds {
+            x: 970.0,
+            y: 854.0,
+            width: 785.33,
+            height: 684.0,
+        };
+        assert_eq!(
+            resolve_settings_bounds(Some(clipped_bottom), work, 1.5),
+            Bounds {
+                x: 887.0,
+                y: 402.0,
+                width: 785.0,
+                height: 684.0,
+            }
+        );
+        // Bounds under a top taskbar (y < 48) are re-centered.
+        let under_top_bar = Bounds {
+            x: 400.0,
+            y: 10.0,
+            width: 620.0,
+            height: 580.0,
+        };
+        assert_eq!(
+            resolve_settings_bounds(Some(under_top_bar), work, 1.5),
+            Bounds {
+                x: 970.0,
+                y: 454.0,
+                width: 620.0,
+                height: 580.0,
+            }
+        );
+        // Oversized saved window is clamped to the work area and centered.
+        let small_work = Rect {
+            x: 0,
+            y: 0,
+            w: 800,
+            h: 600,
+        };
+        let huge = Bounds {
+            x: 100.0,
+            y: 100.0,
+            width: 1200.0,
+            height: 900.0,
+        };
+        assert_eq!(
+            resolve_settings_bounds(Some(huge), small_work, 1.0),
+            Bounds {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+            }
+        );
     }
 }

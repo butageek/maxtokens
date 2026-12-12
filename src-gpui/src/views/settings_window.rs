@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use maxtokens_logic::prefs::{Bounds as SavedBounds, Layout, Metric, Theme};
+use maxtokens_logic::flyout::Rect;
+use maxtokens_logic::prefs::{
+    resolve_settings_bounds, Bounds as SavedBounds, Layout, Metric, Theme, SETTINGS_MIN,
+};
 use maxtokens_logic::update;
 use usage_core::keystore::KeyInfo;
 use usage_core::model::Provider;
@@ -112,27 +115,23 @@ impl SettingsView {
             self.sync_titlebar(window);
             dirty = true;
         }
-        // Persist the window rectangle at most twice a second; moving a window
-        // otherwise rewrites settings.json on every frame.
+        // Persist the window rectangle at most twice a second; read the true
+        // Win32 screen coordinates (only while visible and not minimized) so a
+        // top taskbar never introduces workspace-coordinate drift.
         if self.last_bounds_save.elapsed() >= Duration::from_millis(500) {
-            let bounds = window.bounds();
-            let saved = SavedBounds {
-                x: f64::from(bounds.origin.x),
-                y: f64::from(bounds.origin.y),
-                width: f64::from(bounds.size.width),
-                height: f64::from(bounds.size.height),
-            };
-            let changed = self.last_bounds.is_none_or(|last| {
-                (last.x - saved.x).abs() > 0.75
-                    || (last.y - saved.y).abs() > 0.75
-                    || (last.width - saved.width).abs() > 0.75
-                    || (last.height - saved.height).abs() > 0.75
-            });
-            if changed {
-                self.last_bounds = Some(saved);
-                self.last_bounds_save = Instant::now();
-                self.state
-                    .edit_prefs(|prefs| prefs.settings_bounds = Some(saved));
+            if let Some(saved) = shell::hwnd_of(window).and_then(shell::client_bounds_logical) {
+                let changed = self.last_bounds.is_none_or(|last| {
+                    (last.x - saved.x).abs() > 0.75
+                        || (last.y - saved.y).abs() > 0.75
+                        || (last.width - saved.width).abs() > 0.75
+                        || (last.height - saved.height).abs() > 0.75
+                });
+                if changed {
+                    self.last_bounds = Some(saved);
+                    self.last_bounds_save = Instant::now();
+                    self.state
+                        .edit_prefs(|prefs| prefs.settings_bounds = Some(saved));
+                }
             }
         }
         if dirty {
@@ -821,7 +820,9 @@ pub fn open(state: &Arc<AppState>, cx: &mut App) {
         if let Some(handle) = *slot {
             let activated = handle
                 .update(cx, |_, window, _| {
-                    window.activate_window();
+                    if let Some(hwnd) = shell::hwnd_of(window) {
+                        shell::restore_and_activate(hwnd);
+                    }
                 })
                 .is_ok();
             if activated {
@@ -838,13 +839,19 @@ pub fn open(state: &Arc<AppState>, cx: &mut App) {
     }
 
     let prefs = state.prefs();
-    let bounds = match prefs.settings_bounds {
-        Some(saved) => WindowBounds::Windowed(Bounds::new(
-            point(px(saved.x as f32), px(saved.y as f32)),
-            size(px(saved.width as f32), px(saved.height as f32)),
-        )),
-        None => WindowBounds::Windowed(Bounds::centered(None, size(px(620.0), px(580.0)), cx)),
-    };
+    let (cursor_x, cursor_y) = shell::cursor_pos();
+    let scale = shell::scale_at(cursor_x as i32, cursor_y as i32);
+    let work = shell::work_area_at(cursor_x as i32, cursor_y as i32).unwrap_or(Rect {
+        x: 0,
+        y: 0,
+        w: (1920.0 * scale) as i32,
+        h: (1040.0 * scale) as i32,
+    });
+    let target = resolve_settings_bounds(prefs.settings_bounds, work, scale);
+    let bounds = WindowBounds::Windowed(Bounds::new(
+        point(px(target.x as f32), px(target.y as f32)),
+        size(px(target.width as f32), px(target.height as f32)),
+    ));
     let state_for_view = Arc::clone(state);
     let opening = cx.open_window(
         WindowOptions {
@@ -860,14 +867,17 @@ pub fn open(state: &Arc<AppState>, cx: &mut App) {
             is_movable: true,
             is_resizable: true,
             is_minimizable: true,
-            window_min_size: Some(size(px(500.0), px(460.0))),
+            window_min_size: Some(size(px(SETTINGS_MIN.0 as f32), px(SETTINGS_MIN.1 as f32))),
             window_background: WindowBackgroundAppearance::Opaque,
             ..Default::default()
         },
         move |window, cx| {
-            // The window is built hidden: the first paint must be the themed
-            // surface, not WebView-style white. `reveal` shows it after it has
-            // rendered once.
+            // Position the hidden HWND directly in screen coordinates before the
+            // first paint so GPUI renders at the target monitor's DPI and size.
+            if let Some(hwnd) = shell::hwnd_of(window) {
+                shell::place_normal_window(hwnd, target, scale, false);
+                window.bounds_changed(cx);
+            }
             window.refresh();
             cx.new(|cx| SettingsView::new(state_for_view, window, cx))
         },
@@ -882,11 +892,12 @@ pub fn open(state: &Arc<AppState>, cx: &mut App) {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = Some(handle);
                 // Give the hidden window one frame to paint, then show and
-                // focus it. The fallback is immediate if the timer is late.
+                // focus it via SetWindowPos (never `window.activate_window()`,
+                // which applies gpui-pre's workspace-offset `initial_placement`).
                 cx.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
-                let _ = handle.update(cx, |_, window, _| {
+                let _ = handle.update(cx, |_, window, cx| {
                     if let Some(hwnd) = shell::hwnd_of(window) {
                         shell::set_titlebar_theme(
                             hwnd,
@@ -895,10 +906,11 @@ pub fn open(state: &Arc<AppState>, cx: &mut App) {
                                 window.appearance(),
                             ),
                         );
-                        shell::show_no_activate(hwnd);
-                        shell::activate(hwnd);
+                        shell::place_normal_window(hwnd, target, scale, true);
+                        shell::restore_and_activate(hwnd);
+                        window.bounds_changed(cx);
+                        window.refresh();
                     }
-                    window.activate_window();
                 });
                 state_for_handle
                     .settings_opening
