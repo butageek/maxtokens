@@ -9,11 +9,11 @@
 //!   ([`Flyout::poll`]): where the cursor really is. Every input returns a
 //!   [`Step`]: the [`Action`] to perform now and the timer to arm, if any.
 //!   `app.rs` only performs the actions and times the timers.
-//! * [`place`], [`fit_height`] and [`physical`] — where the window goes for
-//!   the tray icon's rect, the work area of the monitor holding it, the
-//!   panel's size and the hidden frame Windows keeps around an undecorated
-//!   window with a shadow; and how many physical pixels a CSS px size is
-//!   worth when the page must not come out short.
+//! * [`place`]/[`place_anchored`], [`fit_height`] and [`physical`] — where
+//!   the window goes for the tray icon's rect, the work area of the monitor
+//!   holding it, the panel's size and the hidden frame Windows keeps around
+//!   an undecorated window with a shadow; and how many physical pixels a
+//!   CSS px size is worth when the page must not come out short.
 //! * [`Gate`] — the watchdog's switch: its thread parks while the flyout is
 //!   hidden and polls every [`POLL`] while it is shown.
 //!
@@ -43,9 +43,9 @@ use std::time::{Duration, Instant};
 /// hover delay is already gone by the time this fires.
 pub const HOVER_OPEN: Duration = Duration::from_millis(100);
 /// The cursor has been outside both the icon and the panel this long: an
-/// unfocused flyout closes (long enough to cross from the icon to the
-/// panel, short enough to feel immediate).
-pub const LEAVE_CLOSE: Duration = Duration::from_millis(80);
+/// unfocused flyout closes (long enough to cross [`GAP`] from the icon to
+/// the panel, short enough to feel immediate).
+pub const LEAVE_CLOSE: Duration = Duration::from_millis(150);
 /// How often the watchdog polls the cursor while the flyout is shown. Short
 /// enough that the leave is noticed on the next tick: the close comes
 /// between [`LEAVE_CLOSE`] and `LEAVE_CLOSE + POLL` after the cursor is
@@ -58,8 +58,9 @@ pub const WIDTH: f64 = 312.0;
 pub const MIN_HEIGHT: f64 = 96.0;
 /// Space kept between the panel and the edge of the work area, logical px.
 pub const MARGIN: i32 = 8;
-/// Space between the panel's bottom edge and the taskbar icon, logical px.
-pub const GAP: i32 = 4;
+/// Space between the panel and the taskbar edge, logical px (the caller
+/// scales it to physical px with [`scale_px`]).
+pub const GAP: i32 = 12;
 
 /// A screen rectangle in physical pixels — what `TrayIcon::rect()`,
 /// `Monitor::work_area()` and the window's outer rect give.
@@ -88,6 +89,19 @@ impl Rect {
         self.y + self.h / 2
     }
 
+    /// Whether the two rects share any pixel (touching edges do not count,
+    /// and an empty rect intersects nothing).
+    pub fn intersects(&self, other: Rect) -> bool {
+        self.w > 0
+            && self.h > 0
+            && other.w > 0
+            && other.h > 0
+            && self.x < other.right()
+            && other.x < self.right()
+            && self.y < other.bottom()
+            && other.y < self.bottom()
+    }
+
     /// Whether a point (physical pixels, e.g. the cursor) is inside.
     pub fn contains(&self, x: f64, y: f64) -> bool {
         x >= f64::from(self.x)
@@ -106,13 +120,231 @@ pub struct Frame {
     pub top: i32,
 }
 
+/// What the panel anchors to: the taskbar icon, the visible hidden-icons
+/// overflow popup (which the panel must never cover), or nothing known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Anchor {
+    /// Icon sitting on the taskbar (or an auto-hide taskbar).
+    TaskbarIcon(Rect),
+    /// Full visible bounding rect of the Windows hidden-icons overflow popup
+    /// (the flyout must never overlap any pixel of this rect when space exists).
+    Overflow(Rect),
+    /// No icon or overflow rect known (fallback to work-area bottom-right).
+    None,
+}
+
+fn clamp_axis(val: i32, min: i32, max: i32, fallback: i32) -> i32 {
+    if min <= max {
+        val.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+fn clamp_x(work: Rect, w: i32, inset: i32, val: i32) -> i32 {
+    clamp_axis(val, work.x + inset, work.right() - inset - w, work.x)
+}
+
+fn clamp_y(work: Rect, h: i32, inset: i32, val: i32) -> i32 {
+    clamp_axis(val, work.y + inset, work.bottom() - inset - h, work.y)
+}
+
+fn panel_at(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn fits_in(panel: Rect, work: Rect, inset: i32) -> bool {
+    panel.x >= work.x + inset
+        && panel.right() <= work.right() - inset
+        && panel.y >= work.y + inset
+        && panel.bottom() <= work.bottom() - inset
+}
+
+fn inflated(rect: Rect, gap: i32) -> Rect {
+    Rect {
+        x: rect.x - gap,
+        y: rect.y - gap,
+        w: rect.w + 2 * gap,
+        h: rect.h + 2 * gap,
+    }
+}
+
+/// First candidate (raw x, raw y, clearance) that fits inside `work` at
+/// `margin` inset without coming within `gap` of `obstacle`; failing that,
+/// the first that fits the bare work area without overlapping it; failing
+/// that, the candidate with the most clearance, clamped into `work`.
+fn place_beside(
+    work: Rect,
+    w: i32,
+    h: i32,
+    gap: i32,
+    margin: i32,
+    obstacle: Rect,
+    candidates: &[(i32, i32, i32)],
+) -> (i32, i32) {
+    let keep_out = inflated(obstacle, gap);
+    for &(x, y, _) in candidates {
+        let panel = panel_at(
+            clamp_x(work, w, margin, x),
+            clamp_y(work, h, margin, y),
+            w,
+            h,
+        );
+        if fits_in(panel, work, margin) && !panel.intersects(keep_out) {
+            return (panel.x, panel.y);
+        }
+    }
+    for &(x, y, _) in candidates {
+        let panel = panel_at(clamp_x(work, w, 0, x), clamp_y(work, h, 0, y), w, h);
+        if fits_in(panel, work, 0) && !panel.intersects(obstacle) {
+            return (panel.x, panel.y);
+        }
+    }
+    let mut best = candidates[0];
+    for &candidate in &candidates[1..] {
+        if candidate.2 > best.2 {
+            best = candidate;
+        }
+    }
+    (
+        clamp_x(work, w, margin, best.0),
+        clamp_y(work, h, margin, best.1),
+    )
+}
+
+/// Where the *outer* rect of the window goes (physical pixels) for an
+/// `anchor`, the client size, the hidden frame and already DPI-scaled
+/// `gap`/`margin` (physical px). A taskbar icon anchors the panel to the
+/// taskbar edge of `work` with `gap` px of clearance — never flush with
+/// the taskbar, whatever edge it is on. An overflow popup is treated as
+/// an obstacle the panel sits beside. `place` is the `margin = MARGIN`
+/// shorthand for callers that already hold an icon rect.
+pub fn place_anchored(
+    anchor: Anchor,
+    work: Rect,
+    client: (i32, i32),
+    frame: Frame,
+    gap: i32,
+    margin: i32,
+) -> (i32, i32) {
+    let (w, h) = client;
+    let (x, y) = match anchor {
+        Anchor::None => (
+            clamp_x(work, w, margin, work.right() - margin - w),
+            clamp_y(work, h, margin, work.bottom() - gap - h),
+        ),
+        Anchor::TaskbarIcon(icon) if icon.y >= work.bottom() => (
+            clamp_x(work, w, margin, icon.center_x() - w / 2),
+            clamp_y(work, h, margin, work.bottom() - gap - h),
+        ),
+        Anchor::TaskbarIcon(icon) if icon.bottom() <= work.y => (
+            clamp_x(work, w, margin, icon.center_x() - w / 2),
+            clamp_y(work, h, margin, work.y + gap),
+        ),
+        Anchor::TaskbarIcon(icon) if icon.right() <= work.x => (
+            clamp_x(work, w, margin, work.x + gap),
+            clamp_y(work, h, margin, icon.center_y() - h / 2),
+        ),
+        Anchor::TaskbarIcon(icon) if icon.x >= work.right() => (
+            clamp_x(work, w, margin, work.right() - gap - w),
+            clamp_y(work, h, margin, icon.center_y() - h / 2),
+        ),
+        Anchor::TaskbarIcon(icon) => {
+            // Auto-hide taskbar (or an icon rect inside the work area): the
+            // icon is an obstacle the panel must not overlap.
+            let below = (
+                icon.center_x() - w / 2,
+                icon.bottom() + gap,
+                work.bottom() - icon.bottom() - gap,
+            );
+            let above = (
+                icon.center_x() - w / 2,
+                icon.y - gap - h,
+                icon.y - gap - work.y,
+            );
+            let left = (
+                icon.x - gap - w,
+                icon.center_y() - h / 2,
+                icon.x - gap - work.x,
+            );
+            let right = (
+                icon.right() + gap,
+                icon.center_y() - h / 2,
+                work.right() - icon.right() - gap,
+            );
+            let (first, second) = if icon.center_y() < work.center_y() {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            let (third, fourth) = if icon.center_x() < work.center_x() {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            place_beside(
+                work,
+                w,
+                h,
+                gap,
+                margin,
+                icon,
+                &[first, second, third, fourth],
+            )
+        }
+        Anchor::Overflow(overflow) => {
+            let top_side = overflow.center_y() < work.center_y();
+            let side_y = if top_side {
+                overflow.y
+            } else {
+                overflow.bottom() - h
+            };
+            let left = (overflow.x - gap - w, side_y, overflow.x - gap - work.x);
+            let right = (
+                overflow.right() + gap,
+                side_y,
+                work.right() - overflow.right() - gap,
+            );
+            let below = (
+                overflow.center_x() - w / 2,
+                overflow.bottom() + gap,
+                work.bottom() - overflow.bottom() - gap,
+            );
+            let above = (
+                overflow.center_x() - w / 2,
+                overflow.y - gap - h,
+                overflow.y - gap - work.y,
+            );
+            let (first, second) = if overflow.center_x() >= work.center_x() {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            let (third, fourth) = if top_side {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            place_beside(
+                work,
+                w,
+                h,
+                gap,
+                margin,
+                overflow,
+                &[first, second, third, fourth],
+            )
+        }
+    };
+    (x - frame.left, y - frame.top)
+}
+
 /// Where the *outer* rect of the window goes (physical pixels) so that its
-/// client area (`client` = width, height) hangs over the tray icon: centred
-/// on the icon with its bottom edge [`gap`] above the icon, then clamped
-/// into the work area — which is all a left/right/top taskbar needs, since
-/// the work area stops at the taskbar's edge. Without a known icon (hidden
-/// in the overflow area, Explorer restarting) the panel goes to the work
-/// area's bottom-right corner, where the tray usually is.
+/// client area (`client` = width, height) hangs over the tray icon with
+/// [`gap`] px of clearance from the taskbar edge, clamped into the work
+/// area at [`MARGIN`] inset. Without a known icon (hidden in the overflow
+/// area, Explorer restarting) the panel goes to the work area's
+/// bottom-right corner, where the tray usually is.
 pub fn place(
     icon: Option<Rect>,
     work: Rect,
@@ -120,15 +352,23 @@ pub fn place(
     frame: Frame,
     gap: i32,
 ) -> (i32, i32) {
-    let (w, h) = client;
-    let (x, y) = match icon {
-        Some(icon) => (icon.center_x() - w / 2, icon.y - gap - h),
-        None => (work.right() - MARGIN - w, work.bottom() - gap - h),
-    };
-    // A client taller than the work area starts at its top and scrolls inside.
-    let x = x.clamp(work.x, (work.x + work.w - w).max(work.x));
-    let y = y.clamp(work.y, (work.y + work.h - h).max(work.y));
-    (x - frame.left, y - frame.top)
+    place_anchored(
+        match icon {
+            Some(icon) => Anchor::TaskbarIcon(icon),
+            None => Anchor::None,
+        },
+        work,
+        client,
+        frame,
+        gap,
+        MARGIN,
+    )
+}
+
+/// A logical px size in physical px at `scale` (rounded to nearest), for
+/// scaling [`GAP`] and [`MARGIN`] by the monitor DPI.
+pub fn scale_px(logical: i32, scale: f64) -> i32 {
+    (f64::from(logical) * scale).round() as i32
 }
 
 /// The panel's height in logical px for a page that needs `requested`:
@@ -865,7 +1105,8 @@ mod tests {
 
     #[test]
     fn the_panel_hangs_over_the_icon_above_a_bottom_taskbar() {
-        // Icon 24×24 above a bottom taskbar; centred on it, bottom 4 px above it.
+        // Icon 24×24 in a bottom taskbar; centred on it, bottom GAP px above
+        // the work area's bottom edge (the taskbar edge), never flush with it.
         let icon = Rect {
             x: 1700,
             y: 1056,
@@ -873,15 +1114,14 @@ mod tests {
             h: 24,
         };
         assert_eq!(
-            place(Some(icon), work_area(), client(), Frame::default(), 4),
-            (1542, 640)
+            place(Some(icon), work_area(), client(), Frame::default(), GAP),
+            (1542, 628)
         );
-        // (the work area's bottom, 1040, is above the panel's preferred bottom)
         // The hidden frame is compensated: the client area, not the outer rect, lands there.
         let frame = Frame { left: 8, top: 1 };
         assert_eq!(
-            place(Some(icon), work_area(), client(), frame, 4),
-            (1534, 639)
+            place(Some(icon), work_area(), client(), frame, GAP),
+            (1534, 627)
         );
     }
 
@@ -895,8 +1135,8 @@ mod tests {
             h: 24,
         };
         assert_eq!(
-            place(Some(icon), work_area(), client(), Frame::default(), 4).0,
-            0
+            place(Some(icon), work_area(), client(), Frame::default(), GAP).0,
+            MARGIN
         );
         // …and at the far right edge.
         let icon = Rect {
@@ -906,12 +1146,12 @@ mod tests {
             h: 24,
         };
         assert_eq!(
-            place(Some(icon), work_area(), client(), Frame::default(), 4).0,
-            1580
+            place(Some(icon), work_area(), client(), Frame::default(), GAP).0,
+            1920 - MARGIN - 340
         );
         // A panel taller than the work area starts at its top.
         assert_eq!(
-            place(Some(icon), work_area(), (340, 2000), Frame::default(), 4).1,
+            place(Some(icon), work_area(), (340, 2000), Frame::default(), GAP).1,
             0
         );
     }
@@ -931,9 +1171,10 @@ mod tests {
             w: 24,
             h: 24,
         };
+        // Centring on the icon would run past the bottom margin: clamped.
         assert_eq!(
-            place(Some(icon), work, client(), Frame::default(), 4),
-            (1532, 596)
+            place(Some(icon), work, client(), Frame::default(), GAP),
+            (1520, 672)
         );
         // Taskbar on top: the work area starts at 48; the panel goes under it.
         let work = Rect {
@@ -949,8 +1190,8 @@ mod tests {
             h: 24,
         };
         assert_eq!(
-            place(Some(icon), work, client(), Frame::default(), 4),
-            (742, 48)
+            place(Some(icon), work, client(), Frame::default(), GAP),
+            (742, 60)
         );
         // A second monitor left of the primary: negative coordinates work the same.
         let work = Rect {
@@ -966,19 +1207,358 @@ mod tests {
             h: 24,
         };
         assert_eq!(
-            place(Some(icon), work, client(), Frame::default(), 4),
-            (-558, 640)
+            place(Some(icon), work, client(), Frame::default(), GAP),
+            (-558, 628)
         );
     }
 
     #[test]
     fn without_an_icon_the_panel_goes_to_the_work_area_corner() {
         assert_eq!(
-            place(None, work_area(), client(), Frame::default(), 4),
-            (1572, 636)
+            place(None, work_area(), client(), Frame::default(), GAP),
+            (1572, 628)
         );
         let frame = Frame { left: 8, top: 1 };
-        assert_eq!(place(None, work_area(), client(), frame, 4), (1564, 635));
+        assert_eq!(place(None, work_area(), client(), frame, GAP), (1564, 627));
+    }
+
+    fn panel_at(pos: (i32, i32), size: (i32, i32)) -> Rect {
+        Rect {
+            x: pos.0,
+            y: pos.1,
+            w: size.0,
+            h: size.1,
+        }
+    }
+
+    #[test]
+    fn the_gap_and_leave_grace_are_comfortable_and_scale_with_dpi() {
+        assert_eq!(GAP, 12);
+        assert_eq!(LEAVE_CLOSE, Duration::from_millis(150));
+        assert_eq!(scale_px(GAP, 1.0), 12);
+        assert_eq!(scale_px(GAP, 1.25), 15);
+        assert_eq!(scale_px(GAP, 1.5), 18);
+        assert_eq!(scale_px(GAP, 2.0), 24);
+        assert_eq!(scale_px(MARGIN, 1.5), 12);
+        assert_eq!(scale_px(GAP, 1.33), 16);
+    }
+
+    #[test]
+    fn every_taskbar_edge_keeps_the_gap_off_the_taskbar() {
+        // Top taskbar: the panel sits GAP below the work area's top edge,
+        // never flush with the taskbar (work.y itself).
+        let work = Rect {
+            x: 0,
+            y: 48,
+            w: 2560,
+            h: 1392,
+        };
+        let icon = Rect {
+            x: 2150,
+            y: 0,
+            w: 32,
+            h: 48,
+        };
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (1996, 60));
+        assert_eq!(panel.y, work.y + GAP);
+        assert_eq!(panel.y - icon.bottom(), GAP);
+        assert!(!panel.intersects(icon));
+
+        // Bottom taskbar at 150 %: the gap is DPI-scaled physical px.
+        let gap = scale_px(GAP, 1.5);
+        let work = work_area();
+        let icon = ICON;
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            gap,
+            scale_px(MARGIN, 1.5),
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(work.bottom() - panel.bottom(), gap);
+
+        // Left taskbar: GAP to the right of the work area's left edge.
+        let work = Rect {
+            x: 48,
+            y: 0,
+            w: 1872,
+            h: 1080,
+        };
+        let icon = Rect {
+            x: 12,
+            y: 500,
+            w: 24,
+            h: 24,
+        };
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (60, 312));
+        assert_eq!(panel.x - work.x, GAP);
+        assert!(!panel.intersects(icon));
+
+        // Right taskbar: GAP to the left of the work area's right edge.
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1872,
+            h: 1080,
+        };
+        let icon = Rect {
+            x: 1888,
+            y: 500,
+            w: 24,
+            h: 24,
+        };
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (1520, 312));
+        assert_eq!(work.right() - panel.right(), GAP);
+        assert!(!panel.intersects(icon));
+    }
+
+    #[test]
+    fn an_overflow_popup_on_a_top_taskbar_is_never_covered() {
+        let work = Rect {
+            x: 0,
+            y: 48,
+            w: 2560,
+            h: 1392,
+        };
+        let overflow = Rect {
+            x: 2050,
+            y: 56,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        // Beside the popup, to its left, top-aligned with it.
+        assert_eq!(pos, (1698, 56));
+        assert_eq!(panel.y, overflow.y);
+        assert_eq!(overflow.x - panel.right(), GAP);
+        assert!(!panel.intersects(overflow));
+    }
+
+    #[test]
+    fn an_overflow_popup_on_a_bottom_taskbar_is_never_covered() {
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 2560,
+            h: 1392,
+        };
+        let overflow = Rect {
+            x: 2050,
+            y: 1260,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        // Beside the popup, to its left, bottom-aligned with it.
+        assert_eq!(pos, (1698, 980));
+        assert_eq!(panel.bottom(), overflow.bottom());
+        assert_eq!(overflow.x - panel.right(), GAP);
+        assert!(!panel.intersects(overflow));
+    }
+
+    #[test]
+    fn an_overflow_popup_on_the_left_goes_to_its_right() {
+        let work = Rect {
+            x: 0,
+            y: 48,
+            w: 2560,
+            h: 1392,
+        };
+        let overflow = Rect {
+            x: 100,
+            y: 56,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (312, 56));
+        assert_eq!(panel.x - overflow.right(), GAP);
+        assert!(!panel.intersects(overflow));
+
+        // A secondary monitor left of the primary: negative coordinates.
+        let work = Rect {
+            x: -1920,
+            y: 48,
+            w: 1920,
+            h: 1392,
+        };
+        let overflow = Rect {
+            x: -320,
+            y: 56,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (-672, 56));
+        assert_eq!(overflow.x - panel.right(), GAP);
+        assert!(!panel.intersects(overflow));
+    }
+
+    #[test]
+    fn a_narrow_screen_falls_back_below_or_above_the_overflow_popup() {
+        // Neither side of the popup fits the panel: below it (top half)…
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 700,
+            h: 1000,
+        };
+        let overflow = Rect {
+            x: 250,
+            y: 56,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (180, 188));
+        assert_eq!(panel.y - overflow.bottom(), GAP);
+        assert!(!panel.intersects(overflow));
+
+        // …or above it (bottom half).
+        let overflow = Rect {
+            x: 250,
+            y: 820,
+            w: 200,
+            h: 120,
+        };
+        let pos = place_anchored(
+            Anchor::Overflow(overflow),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (180, 408));
+        assert_eq!(overflow.y - panel.bottom(), GAP);
+        assert!(!panel.intersects(overflow));
+    }
+
+    #[test]
+    fn an_icon_inside_the_work_area_is_never_overlapped() {
+        // Auto-hide taskbar at the top edge: the panel goes below the icon.
+        let work = work_area();
+        let icon = Rect {
+            x: 1700,
+            y: 0,
+            w: 24,
+            h: 24,
+        };
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (1542, 36));
+        assert_eq!(panel.y - icon.bottom(), GAP);
+        assert!(!panel.intersects(icon));
+
+        // Auto-hide taskbar at the bottom edge: the panel goes above it.
+        let icon = Rect {
+            x: 1700,
+            y: 1016,
+            w: 24,
+            h: 24,
+        };
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(icon),
+            work,
+            client(),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        let panel = panel_at(pos, client());
+        assert_eq!(pos, (1542, 604));
+        assert_eq!(icon.y - panel.bottom(), GAP);
+        assert!(!panel.intersects(icon));
+    }
+
+    #[test]
+    fn a_panel_taller_than_the_work_area_starts_at_its_top() {
+        let pos = place_anchored(
+            Anchor::TaskbarIcon(ICON),
+            work_area(),
+            (340, 2000),
+            Frame::default(),
+            GAP,
+            MARGIN,
+        );
+        assert_eq!(pos, (1542, 0));
     }
 
     #[test]
@@ -1021,5 +1601,27 @@ mod tests {
         );
         assert!(r.contains(10.0, 20.0) && r.contains(39.9, 59.9));
         assert!(!r.contains(40.0, 30.0) && !r.contains(25.0, 19.0));
+        // Overlap counts shared pixels only: touching edges do not intersect.
+        let touching = Rect {
+            x: 40,
+            y: 20,
+            w: 10,
+            h: 40,
+        };
+        let overlapping = Rect {
+            x: 39,
+            y: 59,
+            w: 10,
+            h: 10,
+        };
+        let empty = Rect {
+            x: 20,
+            y: 30,
+            w: 0,
+            h: 10,
+        };
+        assert!(!r.intersects(touching) && !touching.intersects(r));
+        assert!(r.intersects(overlapping) && overlapping.intersects(r));
+        assert!(!r.intersects(empty) && !empty.intersects(r));
     }
 }

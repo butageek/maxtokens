@@ -8,8 +8,9 @@ direct to `main`, no PRs. Keep it an MVP.
 ## What this is
 
 A system-tray app (Rust, GPUI + native Win32) showing how much of each AI
-coding-plan quota is left and when it resets — OpenCode Go and z.ai GLM Coding
-Plan (`api.z.ai`, international only) at launch — in a tray flyout and its
+coding-plan quota is left and when it resets — OpenCode Go, z.ai GLM Coding
+Plan (`api.z.ai`, international only), and OpenAI Codex (ChatGPT
+subscription, via the local Codex CLI login) — in a tray flyout and its
 tooltip, plus a CLI (`maxtokens-cli --json`) with the same data. Windows first;
 macOS/Linux later.
 
@@ -22,7 +23,7 @@ MB, not the WebView2 hundreds.
 | Layer | Where | Rule |
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs`, `providers/` (one adapter per service; parsers tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp`), `keys.rs`, `keystore.rs` (`KeyStore`; env-first `resolve`; `MemoryStore`; `CredentialStore` behind `keyring`), `scheduler.rs` (one thread per provider, last good reading kept). Untouched by the v0.7.0 shell refactor. |
-| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 no key variable set. Env keys only. Untouched. |
+| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. Env keys, plus the Codex CLI login discovery. |
 | Logic | `crates/maxtokens-logic/src/` | Tauri- and GPUI-free: `host.rs` (keys → scheduler + tooltip/menu strings), `flyout.rs` (state machine, placement maths, gate), `prefs.rs` (`%APPDATA%\MaxTokens\settings.json`), `format.rs` (the ported React formatting helpers), `update.rs` (GitHub check + installer command). All unit-tested on Linux/WSL. |
 | App | `src-gpui/` | Crate `maxtokens`, binary `maxtokens`. `app.rs` (GPUI boot, `AppState`, 250 ms event/refresh tick), `theme.rs` (Notion paper/matte palettes + component theme), `main.rs` (DPI, release single-instance, `--quit`). `shell/` = native Windows (tray worker, flyout window, watchdog, DWM/monitor helpers, single-instance). `views/` = GPUI flyout and Settings. |
 | UI | `src-gpui/src/views/` | `flyout_window.rs` (surface + tick), `app_bar.rs`, `provider_list.rs` (detailed + compact + drill-in), `empty_state.rs`, `update_prompt.rs`, `settings_window.rs` (Providers / Appearance / About), `key_editor.rs`. shadcn-like look re-implemented with GPUI `div` + `gpui-component`'s `Input`; tokens in `theme.rs`, no `dark:` pairs. |
@@ -61,6 +62,16 @@ Two sources, one order — environment first, then the OS credential store
   `remove_key` rebuild the scheduler's jobs, so the new key is polled right
   away. A provider whose variable is set shows an **environment** badge and no
   field: the variable wins, and saving is refused.
+- OpenAI Codex has no key variable and nothing to paste: its ChatGPT
+  subscription login lives in the Codex CLI's `auth.json`
+  (`$CODEX_HOME/auth.json`, else `~/.codex/auth.json`). The adapter reads it
+  **read-only on every poll** — it never redeems the refresh token, never
+  calls the OAuth token endpoint and never writes the file (the CLI owns
+  rotation; re-reading means its refresh is picked up on the next poll).
+  The settings card just shows **connected** / **not signed in** with
+  **Test** / **Recheck**. `CODEX_API_BASE` overrides the host (else
+  `chatgpt_base_url` in `<codex_home>/config.toml`, else
+  `https://chatgpt.com/backend-api`).
 
 `usage-core`'s `keyring` feature stays off by default (CLI and Linux gates
 never compile it), on in `src-gpui/Cargo.toml`. Tests use `MemoryStore`;
@@ -76,9 +87,12 @@ once at startup and never destroyed. Hiding/showing is `ShowWindow` /
 
 `src-gpui/src/shell/flyout.rs` owns the Win32 half:
 
-- **Show:** `add_layered`, alpha `0`, `place` from
-  `maxtokens_logic::flyout::place` (physical pixels, icon rect → monitor work
-  area, hidden frame compensated), `SWP_SHOWWINDOW | SWP_NOACTIVATE`, then a
+- **Show:** `add_layered`, alpha `0`, `place_anchored` from
+  `maxtokens_logic::flyout` (physical pixels, tray icon or the latched
+  hidden-icons overflow popup rect → monitor work area, a DPI-scaled
+  12 logical px gap off the taskbar edge so the panel is never flush with
+  it, never covering any pixel of the overflow popup, hidden frame
+  compensated), `SWP_SHOWWINDOW | SWP_NOACTIVATE`, then a
   ~120 ms alpha fade to 255 and `WS_EX_LAYERED` cleared. DWM
   `DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND` rounds the surface.
 - **Hover must not steal focus:** while passive (hover-opened) the window is
@@ -88,8 +102,9 @@ once at startup and never destroyed. Hiding/showing is `ShowWindow` /
 - **Hover rules:** `shell/watchdog.rs` polls the cursor every 25 ms while
   shown (panel's *outer* rect, tray icon rect, `GetForegroundWindow`) and
   feeds `maxtokens_logic::flyout::Flyout`: 100 ms hover-open (`HOVER_OPEN`),
-  80 ms leave grace (`LEAVE_CLOSE`), left-click toggle, Esc, outside click,
-  right-click-tray dismiss. Tray enter/leave/click wake it immediately; the
+  150 ms leave grace (`LEAVE_CLOSE`, enough to cross the 12 px gap),
+  left-click toggle, Esc, outside click, right-click-tray dismiss. Tray
+  enter/leave/click wake it immediately; the
   poll covers the signals Windows does not send (no blur on a no-activate
   window; tray leave only after a second move).
 - **Content height:** the surface's `on_prepaint` measures its rendered
@@ -299,6 +314,16 @@ the official installer is the upgrader**; the app's update action runs it.
   = 5-hour pool, (6,1) = weekly, `CREDIT_LIMIT` is the newer name of the same
   pools, `TIME_LIMIT` (5,1) = monthly MCP/web-search allowance. No plan →
   `success:false, code:500`. Unit table per TokenBar (MIT).
+- OpenAI Codex (ChatGPT subscription; local Codex CLI login, read-only —
+  see **Keys**): `GET {base}/wham/usage` when the base contains
+  `/backend-api` (default `https://chatgpt.com/backend-api/wham/usage`),
+  else `GET {base}/api/codex/usage`; Bearer access token from `auth.json`
+  plus `ChatGPT-Account-Id` when known. Response `RateLimitStatusPayload`:
+  `plan_type` + `rate_limit{primary,secondary}_window` (`used_percent`,
+  `limit_window_seconds`, `reset_after_seconds`/`reset_at`), optional
+  `additional_rate_limits` and `code_review_rate_limit`. Windows normalize
+  by duration (~18000 s = `five-hour`, ~604800 s = `weekly`; a lone weekly
+  stays `weekly`), so the CLI's 5-HOUR/WEEKLY columns fill directly.
 
 When a provider changes its API: write the new shape as a **synthetic**
 fixture first, make the parser test fail, then fix the parser. Fixtures are
@@ -317,12 +342,14 @@ build:
    ~120 MB+). No `msedgewebview2.exe` child process.
 3. **Hover** the tray icon: flyout appears after ~100 ms without taking focus
    from the active app; no white flash; rounded corners; leave → closes after
-   ~80 ms.
+   ~150 ms.
 4. **Click** the icon: opens with focus; clicking inside pins it; Esc,
    clicking outside, clicking the icon again, and right-clicking the tray all
    dismiss it.
 5. **Mixed DPI:** move a monitor to 150 %, put the taskbar there, hover the
-   icon: the panel is centred over it, bottom 4 px above, no scrollbar at
+   icon: the panel is centred over it, bottom 12 logical px above the taskbar
+   edge (never flush with it, and never over the hidden-icons overflow popup
+   when the icon sits in it), no scrollbar at
    100 %/125 %/150 %/200 %. Content taller than the work area clips and
    scrolls by wheel only.
 6. **Themes:** System follows the Windows light/dark switch live; Light/Dark
@@ -331,6 +358,10 @@ build:
    freshness/error bars, hover detail with used/left + exact reset time.
 8. **Keys:** Test (no save), Save (Credential Manager entry `maxtokens`),
    Remove; env-var providers show the **environment** badge and no field.
+   Codex: after `codex login`, the card shows **connected** with only
+   Test/Recheck; `auth.json` is byte-identical afterwards (never refreshed
+   or rewritten by MaxTokens), and a `codex` refresh is picked up on the
+   next poll with no restart.
 9. **Single instance:** launch `maxtokens.exe` again → the running flyout
    opens instead of a second icon. `maxtokens.exe --quit` exits and removes
    the icon. Right-click menu → Open / Settings / Check for updates / Install

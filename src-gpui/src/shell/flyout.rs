@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-use maxtokens_logic::flyout::{fit_height, physical, place, GAP, WIDTH};
+use maxtokens_logic::flyout::{
+    fit_height, physical, place_anchored, scale_px, Anchor, GAP, MARGIN, WIDTH,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -28,8 +30,9 @@ use crate::shell::single_instance::{WM_MAXTOKENS_OPEN, WM_MAXTOKENS_QUIT};
 use crate::shell::tray::{taskbar_created_message, TrayHandle, TRAY_MESSAGE};
 use crate::shell::watchdog::WatchdogEvent;
 use crate::shell::{
-    activate, diag, frame_rect, hide_window, move_window, place_window, round_corners, scale_at,
-    set_alpha, style_flyout, window_rect, work_area_at, Hwnd,
+    activate, cursor_pos, diag, frame_rect, hide_window, move_window, overflow_window_rect,
+    place_window, round_corners, scale_at, set_alpha, style_flyout, window_rect, work_area_at,
+    Hwnd,
 };
 
 const SUBCLASS_ID: usize = 0x4d58_5453; // "MXTS"
@@ -42,6 +45,9 @@ pub struct FlyoutWindow {
     watchdog_tx: Sender<WatchdogEvent>,
     /// Current client height in logical pixels (measured by `FlyoutView`).
     height: Mutex<f64>,
+    /// The overflow popup rect latched when the flyout was shown (cleared
+    /// on hide), so a resize keeps avoiding a popup that may have closed.
+    active_overflow: Mutex<Option<maxtokens_logic::flyout::Rect>>,
     visible: AtomicBool,
     /// Hover-opened: `WM_MOUSEACTIVATE` must return `MA_NOACTIVATE`.
     passive: AtomicBool,
@@ -67,6 +73,7 @@ impl FlyoutWindow {
             app_tx,
             watchdog_tx,
             height: Mutex::new(260.0),
+            active_overflow: Mutex::new(None),
             visible: AtomicBool::new(false),
             passive: AtomicBool::new(true),
             fade_gen: AtomicU64::new(0),
@@ -99,15 +106,15 @@ impl FlyoutWindow {
         self.fade_gen.load(Ordering::SeqCst)
     }
 
-    fn scale_and_icon(
+    fn scale_and_anchor(
         &self,
-    ) -> (
-        Option<maxtokens_logic::flyout::Rect>,
-        maxtokens_logic::flyout::Rect,
-        f64,
-    ) {
+        refresh_overflow: bool,
+    ) -> (Anchor, maxtokens_logic::flyout::Rect, f64) {
         let icon = self.tray.icon_rect();
-        let (x, y) = icon.map(|r| (r.center_x(), r.center_y())).unwrap_or((0, 0));
+        let cursor = cursor_pos();
+        let (x, y) = icon
+            .map(|r| (r.center_x(), r.center_y()))
+            .unwrap_or((cursor.0.round() as i32, cursor.1.round() as i32));
         let scale = scale_at(x, y);
         let work = work_area_at(x, y).unwrap_or(maxtokens_logic::flyout::Rect {
             x: 0,
@@ -115,7 +122,21 @@ impl FlyoutWindow {
             w: (1920.0 * scale) as i32,
             h: (1040.0 * scale) as i32,
         });
-        (icon, work, scale)
+        let mut latched = self
+            .active_overflow
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if refresh_overflow || latched.is_none() {
+            *latched = overflow_window_rect(self.hwnd, icon, cursor, work);
+        }
+        let anchor = match *latched {
+            Some(overflow) => Anchor::Overflow(overflow),
+            None => match icon {
+                Some(icon) => Anchor::TaskbarIcon(icon),
+                None => Anchor::None,
+            },
+        };
+        (anchor, work, scale)
     }
 
     fn current_height(&self) -> f64 {
@@ -132,7 +153,7 @@ impl FlyoutWindow {
         if !requested.is_finite() || requested <= 0.0 {
             return false;
         }
-        let (icon, work, scale) = self.scale_and_icon();
+        let (anchor, work, scale) = self.scale_and_anchor(false);
         let height = fit_height(requested, work.h, scale);
         if (height - self.current_height()).abs() <= 0.01 {
             return false;
@@ -143,7 +164,14 @@ impl FlyoutWindow {
         }
         let (w, h) = physical((WIDTH, height), scale);
         let frame = frame_rect(self.hwnd);
-        let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
+        let (x, y) = place_anchored(
+            anchor,
+            work,
+            (w, h),
+            frame.location(),
+            scale_px(GAP, scale),
+            scale_px(MARGIN, scale),
+        );
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd.raw(),
@@ -169,18 +197,20 @@ impl FlyoutWindow {
             }
             return None;
         }
-        let (icon, work, scale) = self.scale_and_icon();
+        let (anchor, work, scale) = self.scale_and_anchor(true);
         let height = fit_height(self.current_height(), work.h, scale);
         let (w, h) = physical((WIDTH, height), scale);
+        let gap = scale_px(GAP, scale);
+        let margin = scale_px(MARGIN, scale);
         // Mixed-DPI move first so Windows applies the target monitor's frame.
         let frame = frame_rect(self.hwnd);
-        let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
+        let (x, y) = place_anchored(anchor, work, (w, h), frame.location(), gap, margin);
         move_window(self.hwnd, x, y);
         let frame = frame_rect(self.hwnd);
-        let (x, y) = place(icon, work, (w, h), frame.location(), GAP);
+        let (x, y) = place_anchored(anchor, work, (w, h), frame.location(), gap, margin);
 
         diag(&format!(
-            "flyout::show focus={focus} icon={icon:?} work={work:?} scale={scale:.2} pos=({x},{y}) client=({w},{h})"
+            "flyout::show focus={focus} anchor={anchor:?} work={work:?} scale={scale:.2} pos=({x},{y}) client=({w},{h})"
         ));
 
         self.set_passive(!focus);
@@ -203,6 +233,10 @@ impl FlyoutWindow {
     /// Hides the flyout on GPUI's UI thread.
     pub fn hide(&self) {
         self.next_fade_gen();
+        *self
+            .active_overflow
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         if !self.visible.swap(false, Ordering::SeqCst) {
             return;
         }

@@ -23,11 +23,11 @@ use gpui_kit::Window;
 use maxtokens_logic::flyout::Rect;
 use maxtokens_logic::prefs::Bounds as SavedBounds;
 use raw_window_handle::RawWindowHandle;
-use windows::core::{BOOL, HSTRING};
+use windows::core::{BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND,
+    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -37,12 +37,12 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsIconic,
-    IsWindowVisible, SendMessageW, SetForegroundWindow, SetLayeredWindowAttributes,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_RESTORE, WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST,
+    FindWindowW, GetAncestor, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, GetWindowRect, IsIconic, IsWindowVisible, SendMessageW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow, WindowFromPoint,
+    GA_ROOT, GWL_EXSTYLE, HTCAPTION, HWND_TOPMOST, LWA_ALPHA, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE,
+    WM_NCLBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 static DEBUG_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -210,6 +210,94 @@ pub fn window_rect(hwnd: Hwnd) -> Option<Rect> {
         GetWindowRect(hwnd.raw(), &mut outer)
             .ok()
             .map(|()| rect_from(outer))
+    }
+}
+
+/// A window's visible bounds: the DWM extended frame (without the
+/// invisible resize/shadow padding `GetWindowRect` includes), falling
+/// back to the window rect.
+fn visible_window_rect(hwnd: HWND) -> Option<Rect> {
+    unsafe {
+        let mut bounds = RECT::default();
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut bounds as *mut RECT as *mut c_void,
+            std::mem::size_of_val(&bounds) as u32,
+        )
+        .is_ok()
+        {
+            let rect = rect_from(bounds);
+            if rect.w > 0 && rect.h > 0 {
+                return Some(rect);
+            }
+        }
+        let mut bounds = RECT::default();
+        GetWindowRect(hwnd, &mut bounds)
+            .ok()
+            .map(|()| rect_from(bounds))
+            .filter(|rect| rect.w > 0 && rect.h > 0)
+    }
+}
+
+/// The hidden-icons overflow popup, if one is open over the tray icon (or
+/// under the cursor): the standard Windows 11/10 overflow windows first,
+/// then whatever window actually sits at the icon's centre inside the
+/// work area (third-party shells), excluding the taskbar/desktop itself
+/// and our own flyout.
+pub fn overflow_window_rect(
+    own_hwnd: Hwnd,
+    icon: Option<Rect>,
+    cursor: (f64, f64),
+    work: Rect,
+) -> Option<Rect> {
+    for class in [
+        "TopLevelWindowForOverflowXamlIsland",
+        "NotifyIconOverflowWindow",
+    ] {
+        let mut wide: Vec<u16> = class.encode_utf16().collect();
+        wide.push(0);
+        let hwnd = unsafe { FindWindowW(PCWSTR(wide.as_ptr()), PCWSTR::null()).ok() };
+        let Some(hwnd) = hwnd else { continue };
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            continue;
+        }
+        let Some(rect) = visible_window_rect(hwnd) else {
+            continue;
+        };
+        let over_icon = icon
+            .is_some_and(|ic| rect.contains(f64::from(ic.center_x()), f64::from(ic.center_y())));
+        if over_icon || rect.contains(cursor.0, cursor.1) {
+            return Some(rect);
+        }
+    }
+    let ic = icon?;
+    let (cx, cy) = (ic.center_x(), ic.center_y());
+    // An icon on the taskbar itself is not inside an overflow popup.
+    if !work.contains(f64::from(cx), f64::from(cy)) {
+        return None;
+    }
+    unsafe {
+        let hit = WindowFromPoint(POINT { x: cx, y: cy });
+        if hit.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        if root.is_invalid() || root == own_hwnd.raw() || !IsWindowVisible(root).as_bool() {
+            return None;
+        }
+        let mut buffer = [0u16; 256];
+        let len = GetClassNameW(root, &mut buffer);
+        if len <= 0 {
+            return None;
+        }
+        match String::from_utf16_lossy(&buffer[..len as usize]).as_str() {
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Progman" | "WorkerW" => return None,
+            _ => {}
+        }
+        let rect = visible_window_rect(root)?;
+        (rect.contains(f64::from(cx), f64::from(cy)) && rect.w < work.w && rect.h < work.h)
+            .then_some(rect)
     }
 }
 
