@@ -33,6 +33,8 @@ pub const ICON_EXTERNAL: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" wid
 pub const ICON_ZAI: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M4.25 4.5H11.75L4.5 11.5H11.75" fill="none" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 /// OpenCode's document mark.
 pub const ICON_OPENCODE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="3" y="2.5" width="10" height="11" rx="1.6" fill="none" stroke="black" stroke-opacity="0.35" stroke-width="1.2"/><rect x="5.5" y="6" width="5" height="5" rx="0.8" fill="black"/></svg>"#;
+/// Codex's terminal-prompt mark (`>_` in a rounded tile).
+pub const ICON_CODEX: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" fill="none" stroke="black" stroke-opacity="0.35" stroke-width="1.2"/><path d="M5.4 5.9 7.7 8l-2.3 2.1" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.8 10.9h2.5" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round"/></svg>"#;
 /// Close glyph.
 pub const ICON_CLOSE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round"/></svg>"#;
 
@@ -106,6 +108,22 @@ pub fn provider_tile(p: &Palette, provider: Provider, size: f32) -> Div {
             .child(
                 svg()
                     .data(ICON_OPENCODE)
+                    .size(px(glyph))
+                    .text_color(rgb(p.text_primary)),
+            ),
+        Provider::Codex => div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(radius))
+            .border_1()
+            .border_color(rgba(p.stroke_strong))
+            .bg(rgb(p.surface_muted))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                svg()
+                    .data(ICON_CODEX)
                     .size(px(glyph))
                     .text_color(rgb(p.text_primary)),
             ),

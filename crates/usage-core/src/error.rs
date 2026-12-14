@@ -31,28 +31,26 @@ pub enum Error {
         body: String,
     },
 
-    #[error(
-        "{provider}: the API key was rejected (HTTP {status}). Check the key: \
-         the {env_var} environment variable, or the key saved in the MaxTokens app."
-    )]
+    // `detail` is the full sentence after the provider prefix, built by the
+    // constructors: API-key providers keep the exact "check the key" text,
+    // Codex (a local CLI login, no key variable) gets the session-refresh text.
+    #[error("{provider}: {detail}")]
     Unauthorized {
         provider: String,
         env_var: String,
         status: u16,
+        detail: String,
     },
 
     #[error("{provider}: unexpected response: {message}")]
     Protocol { provider: String, message: String },
 
-    #[error(
-        "{provider}: no API key set. Set the {env_var} environment variable ({where_to_get_it}) — \
-         or add it in the MaxTokens app's Settings — \
-         on Windows: `setx {env_var} <key>`, then open a new terminal."
-    )]
+    #[error("{provider}: {detail}")]
     NoKey {
         provider: String,
         env_var: String,
         where_to_get_it: String,
+        detail: String,
     },
 
     #[error("{0}")]
@@ -75,18 +73,45 @@ impl Error {
     }
 
     pub fn no_key(provider: crate::model::Provider) -> Error {
+        use crate::model::AuthKind;
+        let env_var = crate::keys::key_var(provider).unwrap_or_default();
+        let where_to_get_it = crate::keys::key_source(provider);
+        let detail = match provider.auth_kind() {
+            AuthKind::ApiKey => format!(
+                "no API key set. Set the {env_var} environment variable ({where_to_get_it}) — \
+                 or add it in the MaxTokens app's Settings — \
+                 on Windows: `setx {env_var} <key>`, then open a new terminal."
+            ),
+            AuthKind::LocalCli => "no Codex CLI login found. Run `codex login` to sign in with a \
+                ChatGPT account (credentials in ~/.codex/auth.json, or $CODEX_HOME/auth.json)."
+                .to_string(),
+        };
         Error::NoKey {
             provider: provider.id().to_string(),
-            env_var: crate::keys::key_var(provider).to_string(),
-            where_to_get_it: crate::keys::key_source(provider).to_string(),
+            env_var: env_var.to_string(),
+            where_to_get_it: where_to_get_it.to_string(),
+            detail,
         }
     }
 
     pub fn unauthorized(provider: crate::model::Provider, status: u16) -> Error {
+        use crate::model::AuthKind;
+        let env_var = crate::keys::key_var(provider).unwrap_or_default();
+        let detail = match provider.auth_kind() {
+            AuthKind::ApiKey => format!(
+                "the API key was rejected (HTTP {status}). Check the key: \
+                 the {env_var} environment variable, or the key saved in the MaxTokens app."
+            ),
+            AuthKind::LocalCli => format!(
+                "the session token was rejected (HTTP {status}). Run a `codex` command or \
+                 `codex login` to refresh your ChatGPT login."
+            ),
+        };
         Error::Unauthorized {
             provider: provider.id().to_string(),
-            env_var: crate::keys::key_var(provider).to_string(),
+            env_var: env_var.to_string(),
             status,
+            detail,
         }
     }
 
@@ -132,5 +157,30 @@ mod tests {
         assert!(msg.contains("saved in the MaxTokens app"), "{msg}");
         let msg = Error::protocol("zai", "odd").to_string();
         assert!(msg.starts_with("zai: unexpected response: odd"), "{msg}");
+    }
+
+    #[test]
+    fn codex_messages_point_at_the_local_login_not_a_key_variable() {
+        let msg = Error::no_key(Provider::Codex).to_string();
+        assert!(msg.starts_with("codex: no Codex CLI login found"), "{msg}");
+        assert!(msg.contains("~/.codex/auth.json"), "{msg}");
+        assert!(msg.contains("codex login"), "{msg}");
+        assert!(msg.contains("CODEX_HOME"), "{msg}");
+        assert!(
+            matches!(Error::no_key(Provider::Codex), Error::NoKey { .. }),
+            "{msg}"
+        );
+
+        let err = Error::unauthorized(Provider::Codex, 401);
+        assert!(
+            matches!(err, Error::Unauthorized { status: 401, .. }),
+            "{err}"
+        );
+        let msg = err.to_string();
+        assert!(msg.starts_with("codex: "), "{msg}");
+        assert!(msg.contains("session token was rejected"), "{msg}");
+        assert!(msg.contains("HTTP 401"), "{msg}");
+        assert!(msg.contains("codex login"), "{msg}");
+        assert!(!msg.contains("environment variable"), "{msg}");
     }
 }

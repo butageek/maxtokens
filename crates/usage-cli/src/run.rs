@@ -33,9 +33,12 @@ pub fn read(opts: ReadOptions) -> i32 {
         Err(e) => return fail(&e),
     };
     if jobs.is_empty() {
-        let vars: Vec<&str> = Provider::ALL.iter().map(|p| keys::key_var(*p)).collect();
+        let vars: Vec<&str> = Provider::ALL
+            .iter()
+            .filter_map(|p| keys::key_var(*p))
+            .collect();
         eprintln!(
-            "maxtokens-cli: no provider keys in the environment. Set one of {} (Windows: `setx <VAR> <key>`, then open a new terminal).",
+            "maxtokens-cli: no providers configured. Set an API key — {} (Windows: `setx <VAR> <key>`, then open a new terminal) — or sign in with the Codex CLI (`codex login`; credentials in ~/.codex/auth.json or $CODEX_HOME/auth.json).",
             vars.join(", ")
         );
         return EXIT_USAGE;

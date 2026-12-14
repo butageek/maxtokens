@@ -10,6 +10,17 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+/// How a provider's credential reaches MaxTokens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthKind {
+    /// A static API key (environment variable, then the OS credential store).
+    ApiKey,
+    /// A local CLI login read read-only from disk (OpenAI Codex via
+    /// `~/.codex/auth.json`); never a pasted key, never refreshed by us.
+    LocalCli,
+}
+
 /// The providers MaxTokens knows about.
 ///
 /// The string ids are stable: they name the key environment variables
@@ -22,16 +33,21 @@ pub enum Provider {
     /// z.ai GLM Coding Plan, international site (`api.z.ai`).
     #[serde(rename = "zai")]
     Zai,
+    /// OpenAI Codex (ChatGPT subscription) — the Codex CLI's local login,
+    /// read read-only from `~/.codex/auth.json`.
+    #[serde(rename = "codex")]
+    Codex,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 2] = [Provider::OpenCodeGo, Provider::Zai];
+    pub const ALL: [Provider; 3] = [Provider::OpenCodeGo, Provider::Zai, Provider::Codex];
 
     /// Stable identifier: the env-var suffix and the JSON `provider` field.
     pub fn id(&self) -> &'static str {
         match self {
             Provider::OpenCodeGo => "opencode-go",
             Provider::Zai => "zai",
+            Provider::Codex => "codex",
         }
     }
 
@@ -40,6 +56,16 @@ impl Provider {
         match self {
             Provider::OpenCodeGo => "OpenCode Go",
             Provider::Zai => "z.ai GLM Coding Plan",
+            Provider::Codex => "OpenAI Codex",
+        }
+    }
+
+    /// How this provider's credential is obtained: a pasted/env API key, or
+    /// a local CLI login read read-only from disk (Codex).
+    pub fn auth_kind(&self) -> AuthKind {
+        match self {
+            Provider::Codex => AuthKind::LocalCli,
+            Provider::OpenCodeGo | Provider::Zai => AuthKind::ApiKey,
         }
     }
 
@@ -277,7 +303,10 @@ mod tests {
         assert_eq!(" zai\n".parse::<Provider>().unwrap(), Provider::Zai);
         let err = "nope".parse::<Provider>().unwrap_err();
         assert_eq!(err.0, "nope");
-        assert!(err.to_string().contains("opencode-go, zai"), "{err}");
+        assert!(err.to_string().contains("opencode-go, zai, codex"), "{err}");
+        assert_eq!(Provider::Codex.auth_kind(), AuthKind::LocalCli);
+        assert_eq!(Provider::Zai.auth_kind(), AuthKind::ApiKey);
+        assert_eq!(Provider::OpenCodeGo.auth_kind(), AuthKind::ApiKey);
         // Retired ids deserialize to an error, never to a different provider.
         assert!("zai-cn".parse::<Provider>().is_err());
     }

@@ -1,8 +1,10 @@
 //! Provider adapters and the factory that builds them from environment keys.
 
+pub mod codex;
 pub mod opencode_go;
 pub mod zai;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,26 +24,54 @@ pub struct Job {
 pub type KeyLookup = dyn Fn(Provider) -> Option<String>;
 
 /// Builds one [`Job`] per configured provider — a provider is configured when
-/// its `*_API_KEY` environment variable is set ([`keys`]). A provider without
-/// a key gets an [`Unconfigured`] stand-in that fails every read with the
-/// "set <VAR>" hint and never touches the network. Explicit `ids` (the
-/// `--provider` flag) replace the "every configured provider" default.
+/// its `*_API_KEY` environment variable is set ([`keys`]), or, for Codex,
+/// when the Codex CLI login in the resolved Codex home
+/// ([`codex::resolve_home`]) is usable. A provider without a key gets an
+/// [`Unconfigured`] stand-in that fails every read with the "set <VAR>" hint
+/// and never touches the network. Explicit `ids` (the `--provider` flag)
+/// replace the "every configured provider" default; an explicitly requested
+/// Codex still gets its adapter whenever `<codex_home>/auth.json` exists (so
+/// an API-key-only or malformed login surfaces its exact diagnostic offline),
+/// and an [`Unconfigured`] Codex entry otherwise.
 pub fn build_jobs(http: Arc<dyn Http>, ids: Option<&[Provider]>) -> Result<Vec<Job>> {
-    build_jobs_with(http, ids, keys::from_env)
+    let codex_home = codex::resolve_home();
+    build_jobs_with_codex_home(http, ids, keys::from_env, codex_home.as_deref())
 }
 
-/// [`build_jobs`] over an explicit key lookup (tests; no environment access).
+/// [`build_jobs`] over an explicit key lookup (tests; no environment or
+/// filesystem access — Codex resolves through the lookup like any provider).
 pub fn build_jobs_with(
     http: Arc<dyn Http>,
     ids: Option<&[Provider]>,
     lookup: impl Fn(Provider) -> Option<String>,
 ) -> Result<Vec<Job>> {
+    build_jobs_with_codex_home(http, ids, lookup, None)
+}
+
+/// [`build_jobs_with`] plus Codex discovery against an explicit Codex home:
+/// `Some(home)` selects Codex when [`codex::has_local_login`] (the default
+/// selection) and builds its adapter whenever an auth file exists (an
+/// explicit selection); `None` is the pure lookup-only selection.
+pub fn build_jobs_with_codex_home(
+    http: Arc<dyn Http>,
+    ids: Option<&[Provider]>,
+    lookup: impl Fn(Provider) -> Option<String>,
+    codex_home: Option<&Path>,
+) -> Result<Vec<Job>> {
     let mut selected: Vec<Provider> = match ids {
         Some(ids) if !ids.is_empty() => ids.to_vec(),
-        _ => Provider::ALL
-            .into_iter()
-            .filter(|p| lookup(*p).is_some())
-            .collect(),
+        _ => {
+            let mut selected: Vec<Provider> = Provider::ALL
+                .into_iter()
+                .filter(|p| lookup(*p).is_some())
+                .collect();
+            if let Some(home) = codex_home {
+                if codex::has_local_login(home) && !selected.contains(&Provider::Codex) {
+                    selected.push(Provider::Codex);
+                }
+            }
+            selected
+        }
     };
     let mut seen = Vec::new();
     selected.retain(|p| {
@@ -55,20 +85,37 @@ pub fn build_jobs_with(
     let mut jobs = Vec::with_capacity(selected.len());
     for provider in selected {
         let interval = provider.default_interval();
-        let job = match lookup(provider) {
-            None => Job {
-                provider: Box::new(Unconfigured::new(provider)),
-                interval,
-            },
-            Some(key) => Job {
-                provider: build_provider(
-                    provider,
-                    key,
-                    keys::base_url_from_env(provider).as_deref(),
-                    &http,
-                ),
-                interval,
-            },
+        let job = if provider == Provider::Codex && codex_home.is_some() {
+            match codex_home {
+                Some(home) if codex::has_auth_file(home) => Job {
+                    provider: Box::new(codex::Codex::with_http(
+                        home.to_path_buf(),
+                        keys::base_url_from_env(Provider::Codex).as_deref(),
+                        Box::new(http.clone()),
+                    )),
+                    interval,
+                },
+                _ => Job {
+                    provider: Box::new(Unconfigured::new(provider)),
+                    interval,
+                },
+            }
+        } else {
+            match lookup(provider) {
+                None => Job {
+                    provider: Box::new(Unconfigured::new(provider)),
+                    interval,
+                },
+                Some(key) => Job {
+                    provider: build_provider(
+                        provider,
+                        key,
+                        keys::base_url_from_env(provider).as_deref(),
+                        &http,
+                    ),
+                    interval,
+                },
+            }
         };
         jobs.push(job);
     }
@@ -76,7 +123,12 @@ pub fn build_jobs_with(
 }
 
 /// One adapter with a key. Base URLs come from the environment override
-/// (`ZAI_API_BASE`) or the documented default.
+/// (`ZAI_API_BASE` / `CODEX_API_BASE`) or the documented default.
+///
+/// For Codex there is no key: `key` is the Codex home directory path (the
+/// adapter re-reads `<codex_home>/auth.json` on every poll), and `base_url`
+/// is the explicit override (`None` keeps env/config/default resolution
+/// inside the adapter).
 pub fn build_provider(
     provider: Provider,
     key: String,
@@ -93,6 +145,11 @@ pub fn build_provider(
         Provider::Zai => Box::new(zai::Zai::with_http(
             key,
             base_url.unwrap_or(zai::DEFAULT_BASE_URL),
+            http,
+        )),
+        Provider::Codex => Box::new(codex::Codex::with_http(
+            std::path::PathBuf::from(key),
+            base_url,
             http,
         )),
     }
@@ -236,5 +293,78 @@ mod tests {
             "https://proxy.invalid/zai/api/monitor/usage/quota/limit",
             "ZAI_API_BASE replaces the host"
         );
+    }
+
+    /// A temp Codex home with the given `auth.json` contents (`None` = no
+    /// file); the caller removes the directory.
+    fn temp_codex_home(auth: Option<&str>) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "maxtokens-mod-test-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(auth) = auth {
+            std::fs::write(dir.join("auth.json"), auth).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn codex_is_discovered_from_a_signed_in_home_by_default() {
+        let home = temp_codex_home(Some(
+            r#"{"tokens":{"access_token":"tok","account_id":"acct"}}"#,
+        ));
+        let http = Arc::new(MockHttp::ok(&fixture("codex_usage.json")));
+        let jobs =
+            build_jobs_with_codex_home(http.clone(), None, lookup(&[]), Some(home.as_path()))
+                .unwrap();
+        assert_eq!(jobs.len(), 1);
+        let readings = fetch_all(&jobs);
+        assert_eq!(readings[0].provider, Provider::Codex);
+        assert_eq!(readings[0].windows.len(), 2, "{:?}", readings[0].error);
+        assert_eq!(
+            http.seen()[0].url,
+            "https://chatgpt.com/backend-api/wham/usage"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn explicit_codex_with_an_api_key_login_errors_offline() {
+        let home = temp_codex_home(Some(r#"{"OPENAI_API_KEY":"sk-synthetic"}"#));
+        let http = Arc::new(MockHttp::ok(&fixture("codex_usage.json")));
+        let jobs = build_jobs_with_codex_home(
+            http.clone(),
+            Some(&[Provider::Codex]),
+            lookup(&[]),
+            Some(home.as_path()),
+        )
+        .unwrap();
+        let readings = fetch_all(&jobs);
+        let err = readings[0].error.clone().unwrap();
+        assert!(err.contains("has no ChatGPT subscription quota"), "{err}");
+        assert!(http.seen().is_empty(), "the diagnostic needs no network");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn explicit_codex_without_auth_file_is_unconfigured() {
+        let home = temp_codex_home(None);
+        let http = Arc::new(MockHttp::ok(&fixture("codex_usage.json")));
+        let jobs = build_jobs_with_codex_home(
+            http.clone(),
+            Some(&[Provider::Codex]),
+            lookup(&[]),
+            Some(home.as_path()),
+        )
+        .unwrap();
+        let readings = fetch_all(&jobs);
+        let err = readings[0].error.clone().unwrap();
+        assert!(err.contains("codex login"), "{err}");
+        assert!(http.seen().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

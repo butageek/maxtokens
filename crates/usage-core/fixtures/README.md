@@ -13,3 +13,7 @@ its shape, write the new shape here first and make the parser test fail.
 | `zai_quota_intl.json` | z.ai | `TOKENS_LIMIT` pools + monthly `TIME_LIMIT` tool allowance; pools arrive out of order |
 | `zai_quota_credits.json` | z.ai | credit-based plan: `CREDIT_LIMIT` pools with counters, minute units, a string `nextResetTime`, percent above 100 |
 | `zai_no_plan.json` | z.ai | key without a coding plan (`success: false`) |
+| `codex_usage.json` | OpenAI Codex | 5-hour + weekly windows, `credits` present |
+| `codex_usage_full.json` | OpenAI Codex | `additional_rate_limits` (incl. a secondary-only weekly) + `code_review_rate_limit` |
+| `codex_usage_weekly_only.json` | OpenAI Codex | only a weekly `primary_window` (must stay `weekly`, not `five-hour`) |
+| `codex_usage_empty.json` | OpenAI Codex | no usable windows → protocol error |

@@ -4,12 +4,31 @@
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_maxtokens-cli");
-const KEY_VARS: [&str; 3] = ["OPENCODE_GO_API_KEY", "ZAI_API_KEY", "ZAI_API_BASE"];
+const KEY_VARS: [&str; 4] = [
+    "OPENCODE_GO_API_KEY",
+    "ZAI_API_KEY",
+    "ZAI_API_BASE",
+    "CODEX_API_BASE",
+];
+
+/// A Codex home that does not exist, so tests never read the developer's
+/// real `~/.codex/auth.json`.
+fn no_codex_home() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("maxtokens-cli-no-codex-{}", std::process::id()))
+}
 
 fn run(args: &[&str]) -> Output {
+    run_with_env(args, &[])
+}
+
+fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(BIN);
     for var in KEY_VARS {
         cmd.env_remove(var);
+    }
+    cmd.env("CODEX_HOME", no_codex_home());
+    for (name, value) in envs {
+        cmd.env(name, value);
     }
     cmd.args(args).output().expect("binary runs")
 }
@@ -31,6 +50,9 @@ fn help_explains_the_keys_and_the_flags() {
         "OPENCODE_GO_API_KEY",
         "ZAI_API_KEY",
         "ZAI_API_BASE",
+        "CODEX_HOME",
+        "CODEX_API_BASE",
+        "codex",
         "--json",
         "--watch",
         "--interval",
@@ -63,7 +85,7 @@ fn no_keys_exits_2_and_names_the_variables() {
             stdout(&out)
         );
         let err = stderr(&out);
-        for var in KEY_VARS.iter().filter(|v| **v != "ZAI_API_BASE") {
+        for var in ["OPENCODE_GO_API_KEY", "ZAI_API_KEY", "CODEX_HOME"] {
             assert!(err.contains(var), "{var} missing from:\n{err}");
         }
         assert!(!err.contains("ZAI_CN"), "the China site is gone:\n{err}");
@@ -113,6 +135,54 @@ fn table_mode_shows_errors_below_the_table() {
         "{}",
         stderr(&out)
     );
+}
+
+#[test]
+fn codex_without_a_login_is_a_json_error_with_the_fix() {
+    // CODEX_HOME points at a nonexistent directory (see `run`): no Codex CLI
+    // login, no network — exit 1 with the actionable message.
+    let out = run(&["--json", "--provider", "codex"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    let readings: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"));
+    assert_eq!(readings.as_array().unwrap().len(), 1);
+    let u = &readings[0];
+    assert_eq!(u["provider"], "codex");
+    assert_eq!(u["windows"], serde_json::json!([]));
+    assert!(u["fetched_at"].is_null());
+    let err = u["error"].as_str().unwrap();
+    assert!(err.contains("codex login"), "{err}");
+    assert!(err.contains("CODEX_HOME"), "{err}");
+    assert!(err.contains("auth.json"), "{err}");
+}
+
+#[test]
+fn codex_signed_in_with_an_api_key_explains_the_missing_quota() {
+    // A synthetic CODEX_HOME whose auth.json holds only an API key: Codex
+    // has no ChatGPT subscription quota to report, and nothing is sent.
+    let dir =
+        std::env::temp_dir().join(format!("maxtokens-cli-codex-apikey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("auth.json"),
+        r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-synthetic"}"#,
+    )
+    .unwrap();
+    let home = dir.to_string_lossy().into_owned();
+    let out = run_with_env(&["--json", "--provider", "codex"], &[("CODEX_HOME", &home)]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    let readings: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"));
+    let u = &readings.as_array().unwrap()[0];
+    assert_eq!(u["provider"], "codex");
+    assert_eq!(u["windows"], serde_json::json!([]));
+    let err = u["error"].as_str().unwrap();
+    assert!(err.contains("has no ChatGPT subscription quota"), "{err}");
+    assert!(err.contains("codex login"), "{err}");
 }
 
 #[test]

@@ -3,13 +3,14 @@
 //! the strings the tray shows. No Tauri or GPUI types here, so it is
 //! unit-tested on every host that can build the workspace.
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use usage_core::http::{Http, UreqHttp};
 use usage_core::keystore::{self, KeyStore};
-use usage_core::model::{Provider, Usage};
-use usage_core::providers::{build_jobs_with, build_provider, Job};
+use usage_core::model::{AuthKind, Provider, Usage};
+use usage_core::providers::{build_jobs_with_codex_home, build_provider, codex, Job};
 use usage_core::scheduler::Scheduler;
 use usage_core::{keys, Error, Result};
 
@@ -30,6 +31,10 @@ pub struct Host {
     /// Why providers could not be polled at all (the HTTP agent failed to
     /// build). Shown in the tray/window instead of crashing at startup.
     pub startup_error: Option<String>,
+    /// The Codex CLI home (`auth.json` lives here), resolved at startup.
+    /// `None` in tests built over [`Host::with_http`], so they never touch
+    /// the development machine's real Codex login.
+    codex_home: Option<PathBuf>,
 }
 
 impl Host {
@@ -43,23 +48,43 @@ impl Host {
                 http: None,
                 scheduler: Mutex::new(Scheduler::start(Vec::new()).expect("no jobs")),
                 startup_error: Some(e.to_string()),
+                codex_home: None,
             },
         }
     }
 
     pub fn try_start(keys: Arc<dyn KeyStore>) -> Result<Host> {
-        Host::with_http(UreqHttp::shared()?, keys)
+        Host::with_http_and_codex_home(UreqHttp::shared()?, keys, codex::resolve_home())
     }
 
-    /// Over an injected transport (tests): the real agent, or a fake.
+    /// Over an injected transport (tests): the real agent, or a fake. No
+    /// Codex home is configured, so Codex is never polled — unit tests must
+    /// not touch the host machine's `~/.codex/auth.json`.
     pub fn with_http(http: Arc<dyn Http>, keys: Arc<dyn KeyStore>) -> Result<Host> {
-        let scheduler = Scheduler::start(jobs(http.clone(), keys.as_ref())?)?;
+        Host::with_http_and_codex_home(http, keys, None)
+    }
+
+    /// [`Host::with_http`] with an explicit Codex home (tests point this at
+    /// a temp directory holding a synthetic `auth.json`).
+    pub fn with_http_and_codex_home(
+        http: Arc<dyn Http>,
+        keys: Arc<dyn KeyStore>,
+        codex_home: Option<PathBuf>,
+    ) -> Result<Host> {
+        let scheduler =
+            Scheduler::start(jobs(http.clone(), keys.as_ref(), codex_home.as_deref())?)?;
         Ok(Host {
             keys,
             http: Some(http),
             scheduler: Mutex::new(scheduler),
             startup_error: None,
+            codex_home,
         })
+    }
+
+    /// The Codex home this host discovers the CLI login in, if any.
+    pub fn codex_home(&self) -> Option<&Path> {
+        self.codex_home.as_deref()
     }
 
     pub fn keys(&self) -> &dyn KeyStore {
@@ -73,7 +98,8 @@ impl Host {
             .http
             .clone()
             .ok_or_else(|| Error::Other("the HTTP agent is unavailable".into()))?;
-        let scheduler = Scheduler::start(jobs(http, self.keys.as_ref())?)?;
+        let scheduler =
+            Scheduler::start(jobs(http, self.keys.as_ref(), self.codex_home.as_deref())?)?;
         *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = scheduler;
         Ok(())
     }
@@ -110,6 +136,22 @@ impl Host {
             .http
             .clone()
             .ok_or_else(|| Error::Other("the HTTP agent is unavailable".into()))?;
+        // Codex has no key to paste: test the local CLI login instead,
+        // re-reading `auth.json` exactly as the poller does.
+        if provider.auth_kind() == AuthKind::LocalCli {
+            let home = self
+                .codex_home
+                .clone()
+                .ok_or_else(|| Error::no_key(provider))?;
+            let base_url = keys::base_url_from_env(provider);
+            let adapter = build_provider(
+                provider,
+                home.to_string_lossy().into_owned(),
+                base_url.as_deref(),
+                &http,
+            );
+            return Ok(adapter.read(provider.default_interval()));
+        }
         let key = match keystore::validate(raw_key) {
             Ok(key) => key,
             Err(_) if raw_key.trim().is_empty() => keystore::resolve(provider, self.keys.as_ref())?
@@ -129,18 +171,29 @@ impl Host {
     }
 }
 
-/// One job per provider that has a key (environment first, then the store).
-/// A store that cannot be read is reported on stderr and treated as empty:
-/// the settings view shows the reason too.
-fn jobs(http: Arc<dyn Http>, keys: &dyn KeyStore) -> Result<Vec<Job>> {
-    build_jobs_with(http, None, |p| match keystore::resolve(p, keys) {
-        Ok(Some(resolved)) => Some(resolved.key),
-        Ok(None) => None,
-        Err(e) => {
-            eprintln!("maxtokens: {e}");
-            None
-        }
-    })
+/// One job per provider that has a key (environment first, then the store),
+/// plus Codex when `codex_home` holds a usable CLI login. A store that
+/// cannot be read is reported on stderr and treated as empty: the settings
+/// view shows the reason too.
+fn jobs(http: Arc<dyn Http>, keys: &dyn KeyStore, codex_home: Option<&Path>) -> Result<Vec<Job>> {
+    build_jobs_with_codex_home(
+        http,
+        None,
+        |p| {
+            if p.auth_kind() == AuthKind::LocalCli {
+                return None;
+            }
+            match keystore::resolve(p, keys) {
+                Ok(Some(resolved)) => Some(resolved.key),
+                Ok(None) => None,
+                Err(e) => {
+                    eprintln!("maxtokens: {e}");
+                    None
+                }
+            }
+        },
+        codex_home,
+    )
 }
 
 /// One tray menu entry: id (empty for informational lines), text, enabled.
@@ -167,6 +220,7 @@ pub fn tooltip(readings: &[Usage], startup_error: Option<&str>) -> String {
 fn provider_headline(u: &Usage) -> String {
     if u.windows.is_empty() {
         let reason = match &u.error {
+            Some(e) if e.contains("no Codex CLI login") => "not signed in".to_string(),
             Some(e) if e.contains("no API key set") => "no key".to_string(),
             Some(_) => "error".to_string(),
             None => "waiting…".to_string(),
@@ -188,6 +242,7 @@ fn provider_headline(u: &Usage) -> String {
 fn short_name(u: &Usage) -> &str {
     match u.provider_id() {
         "zai" => "z.ai",
+        "codex" => "Codex",
         other => other,
     }
 }
@@ -532,5 +587,92 @@ mod tests {
             ["Bearer saved-key", "Bearer good", "Bearer saved-key"],
             "one request per plausible key, nothing saved or sent for the rest"
         );
+    }
+
+    /// A temp Codex home holding a synthetic `auth.json`, removed on drop.
+    struct TempCodexHome(std::path::PathBuf);
+
+    impl TempCodexHome {
+        fn with_auth(auth: &str) -> TempCodexHome {
+            static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "maxtokens-host-test-{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("auth.json"), auth).unwrap();
+            TempCodexHome(dir)
+        }
+    }
+
+    impl Drop for TempCodexHome {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn codex_fake_http() -> Arc<FakeHttp> {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../usage-core/fixtures/codex_usage.json"
+        );
+        Arc::new(FakeHttp {
+            body: std::fs::read_to_string(fixture).expect("the synthetic Codex fixture"),
+            seen: Mutex::new(Vec::new()),
+        })
+    }
+
+    #[test]
+    fn a_codex_login_in_an_explicit_home_is_polled_and_testable() {
+        let home = TempCodexHome::with_auth(
+            r#"{"tokens":{"access_token":"good","account_id":"acct-synthetic"}}"#,
+        );
+        let http = codex_fake_http();
+        let host = Host::with_http_and_codex_home(
+            http.clone(),
+            Arc::new(MemoryStore::new()),
+            Some(home.0.clone()),
+        )
+        .unwrap();
+        assert_eq!(host.codex_home(), Some(home.0.as_path()));
+        assert!(
+            host.wait_first_round(Duration::from_secs(5)),
+            "Codex is polled right away"
+        );
+        let readings = host.readings();
+        assert_eq!(readings.len(), 1, "{readings:?}");
+        assert_eq!(readings[0].provider_id(), "codex");
+        assert_eq!(readings[0].windows.len(), 2, "{readings:?}");
+        assert!(readings[0].error.is_none(), "{:?}", readings[0].error);
+        assert_eq!(readings[0].plan.as_deref(), Some("Plus"));
+        assert_eq!(seen(&http), ["Bearer good"]);
+
+        // Test needs no pasted key: it re-reads the local login.
+        let usage = host.test_key(Provider::Codex, "").unwrap();
+        assert_eq!(usage.windows.len(), 2, "{usage:?}");
+        assert!(usage.error.is_none(), "{usage:?}");
+        assert_eq!(seen(&http), ["Bearer good", "Bearer good"]);
+    }
+
+    #[test]
+    fn a_host_without_a_codex_home_never_discovers_one() {
+        // `with_http` configures no Codex home, so even on a machine with a
+        // real `~/.codex/auth.json` these tests stay hermetic.
+        let http = fake_http();
+        let host = Host::with_http(http.clone(), Arc::new(MemoryStore::new())).unwrap();
+        assert!(host.codex_home().is_none());
+        assert!(host.readings().is_empty(), "no key, no Codex home, no job");
+        let err = host.test_key(Provider::Codex, "").unwrap_err();
+        assert!(err.to_string().contains("codex login"), "{err}");
+        assert!(http.seen.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn provider_headline_names_a_missing_codex_login() {
+        let mut u = Usage::empty(Provider::Codex, Duration::from_secs(60));
+        u.error = Some("codex: no Codex CLI login found. Run `codex login` …".into());
+        assert_eq!(provider_headline(&u), "Codex not signed in");
     }
 }

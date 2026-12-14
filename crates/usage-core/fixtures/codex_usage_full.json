@@ -1,0 +1,67 @@
+{
+  "plan_type": "pro",
+  "rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 15,
+      "limit_window_seconds": 18000,
+      "reset_after_seconds": 14250,
+      "reset_at": 1781448954
+    },
+    "secondary_window": {
+      "used_percent": 45,
+      "limit_window_seconds": 604800,
+      "reset_after_seconds": 320100,
+      "reset_at": 1781967354
+    }
+  },
+  "additional_rate_limits": [
+    {
+      "limit_name": "Codex Spark",
+      "metered_feature": "codex_spark",
+      "rate_limit": {
+        "allowed": true,
+        "limit_reached": false,
+        "primary_window": {
+          "used_percent": 10,
+          "limit_window_seconds": 18000,
+          "reset_after_seconds": 15000,
+          "reset_at": 1781449000
+        },
+        "secondary_window": null
+      }
+    },
+    {
+      "limit_name": "Speech",
+      "metered_feature": "codex_speech",
+      "rate_limit": {
+        "allowed": true,
+        "limit_reached": false,
+        "primary_window": null,
+        "secondary_window": {
+          "used_percent": 5,
+          "limit_window_seconds": 604800,
+          "reset_after_seconds": 300000,
+          "reset_at": 1781700000
+        }
+      }
+    }
+  ],
+  "code_review_rate_limit": {
+    "allowed": true,
+    "limit_reached": false,
+    "primary_window": {
+      "used_percent": 20,
+      "limit_window_seconds": 18000,
+      "reset_after_seconds": 14000,
+      "reset_at": 1781448700
+    },
+    "secondary_window": null
+  },
+  "credits": {
+    "has_credits": true,
+    "unlimited": false,
+    "balance": 120
+  }
+}

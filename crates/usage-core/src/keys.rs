@@ -5,6 +5,7 @@
 //! |---|---|---|
 //! | `opencode-go` | `OPENCODE_GO_API_KEY` | — |
 //! | `zai` (api.z.ai) | `ZAI_API_KEY` | `ZAI_API_BASE` |
+//! | `codex` | — (Codex CLI login in `~/.codex/auth.json`) | `CODEX_API_BASE` |
 //!
 //! The CLI reads the environment only. The tray app also offers a settings
 //! view that saves keys in the OS credential store ([`crate::keystore`]); an
@@ -15,11 +16,14 @@
 
 use crate::model::Provider;
 
-/// Environment variable holding the provider's API key.
-pub fn key_var(provider: Provider) -> &'static str {
+/// Environment variable holding the provider's API key. `None` for
+/// providers authenticated by a local CLI login (Codex): there is no key
+/// variable to set.
+pub fn key_var(provider: Provider) -> Option<&'static str> {
     match provider {
-        Provider::OpenCodeGo => "OPENCODE_GO_API_KEY",
-        Provider::Zai => "ZAI_API_KEY",
+        Provider::OpenCodeGo => Some("OPENCODE_GO_API_KEY"),
+        Provider::Zai => Some("ZAI_API_KEY"),
+        Provider::Codex => None,
     }
 }
 
@@ -27,6 +31,7 @@ pub fn key_var(provider: Provider) -> &'static str {
 pub fn base_url_var(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::Zai => Some("ZAI_API_BASE"),
+        Provider::Codex => Some("CODEX_API_BASE"),
         _ => None,
     }
 }
@@ -35,7 +40,7 @@ pub fn base_url_var(provider: Provider) -> Option<&'static str> {
 /// empty. Empty counts as unset, so `ZAI_API_KEY= ` does not shadow a saved
 /// key.
 pub fn from_env(provider: Provider) -> Option<String> {
-    let raw = std::env::var(key_var(provider)).ok()?;
+    let raw = std::env::var(key_var(provider)?).ok()?;
     let key = raw.trim();
     (!key.is_empty()).then(|| key.to_string())
 }
@@ -53,6 +58,9 @@ pub fn key_source(provider: Provider) -> &'static str {
     match provider {
         Provider::OpenCodeGo => "OpenCode Console → API keys (the same key you use for Go)",
         Provider::Zai => "z.ai console → API keys (international site)",
+        Provider::Codex => {
+            "Codex CLI (`codex login` → ~/.codex/auth.json, or $CODEX_HOME/auth.json)"
+        }
     }
 }
 
@@ -61,13 +69,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_provider_has_a_key_variable() {
-        let vars: Vec<&str> = Provider::ALL.iter().map(|p| key_var(*p)).collect();
-        assert_eq!(vars, ["OPENCODE_GO_API_KEY", "ZAI_API_KEY"]);
-        for p in Provider::ALL {
+    fn every_api_key_provider_has_a_key_variable() {
+        let vars: Vec<Option<&str>> = Provider::ALL.iter().map(|p| key_var(*p)).collect();
+        assert_eq!(
+            vars,
+            [Some("OPENCODE_GO_API_KEY"), Some("ZAI_API_KEY"), None]
+        );
+        for p in [Provider::OpenCodeGo, Provider::Zai] {
             assert!(key_source(p).contains("API keys"), "{}", key_source(p));
         }
+        // Codex has no key variable: its login comes from the Codex CLI.
+        assert!(key_source(Provider::Codex).contains("codex login"));
+        assert!(key_source(Provider::Codex).contains("CODEX_HOME"));
+        assert_eq!(from_env(Provider::Codex), None);
         assert_eq!(base_url_var(Provider::Zai), Some("ZAI_API_BASE"));
+        assert_eq!(base_url_var(Provider::Codex), Some("CODEX_API_BASE"));
         assert_eq!(base_url_var(Provider::OpenCodeGo), None);
     }
 }

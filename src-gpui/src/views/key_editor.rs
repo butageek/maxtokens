@@ -3,14 +3,15 @@
 //! Input, Test (one request off the UI thread, nothing saved), Save (Windows
 //! Credential Manager + `Host::reconfigure`), Remove. An environment variable
 //! wins over the store, so the field disappears and the badge says which
-//! variable to clear instead.
+//! variable to clear instead. Codex (`AuthKind::LocalCli`) has no input at
+//! all: it shows the local CLI login state with Test/Recheck actions.
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::format;
 use usage_core::keystore::{self, KeyInfo};
-use usage_core::model::Provider;
+use usage_core::model::{AuthKind, Provider};
 
 use crate::theme::Palette;
 use crate::views::{message_bar, text, BarTone};
@@ -141,14 +142,30 @@ pub fn render(
     cx: &mut Context<SettingsView>,
 ) -> Div {
     let provider = editor.provider;
+    let auth_kind = info
+        .map(|info| info.auth_kind)
+        .unwrap_or_else(|| provider.auth_kind());
+    let local_ready = info.is_some_and(|info| info.local_ready);
     let from_env = info.is_some_and(|info| info.from_env);
     let stored = info.is_some_and(|info| info.stored);
     let key_var = info
-        .map(|info| info.key_var)
-        .unwrap_or_else(|| usage_core::keys::key_var(provider));
+        .and_then(|info| info.key_var)
+        .or_else(|| usage_core::keys::key_var(provider));
     let hint = info
         .map(|info| info.hint)
         .unwrap_or_else(|| usage_core::keys::key_source(provider));
+    let subtitle = if auth_kind == AuthKind::LocalCli {
+        if codex_home_from_env() {
+            "$CODEX_HOME/auth.json · Codex CLI (read-only)".to_string()
+        } else {
+            "~/.codex/auth.json · Codex CLI (read-only)".to_string()
+        }
+    } else {
+        format!(
+            "{} · Windows Credential Manager",
+            key_var.unwrap_or_default()
+        )
+    };
 
     let mut card = div()
         .w_full()
@@ -183,10 +200,38 @@ pub fn render(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(rgb(p.text_secondary))
-                                .child(format!("{key_var} · Windows Credential Manager")),
+                                .child(subtitle),
                         ),
                 )
-                .when(from_env, |this| {
+                .when(auth_kind == AuthKind::LocalCli && local_ready, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgba(p.success_bg))
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.success_fg))
+                            .child("connected"),
+                    )
+                })
+                .when(auth_kind == AuthKind::LocalCli && !local_ready, |this| {
+                    this.child(
+                        div()
+                            .flex_none()
+                            .h(px(18.0))
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .bg(rgb(p.surface_muted))
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text_secondary))
+                            .child("not signed in"),
+                    )
+                })
+                .when(auth_kind != AuthKind::LocalCli && from_env, |this| {
                     this.child(
                         div()
                             .flex_none()
@@ -200,41 +245,49 @@ pub fn render(
                             .child("environment"),
                     )
                 })
-                .when(stored && !from_env, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(p.success_bg))
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.success_fg))
-                            .child("saved"),
-                    )
-                })
-                .when(!stored && !from_env, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(p.surface_muted))
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text_secondary))
-                            .child("not set"),
-                    )
-                }),
+                .when(
+                    auth_kind != AuthKind::LocalCli && stored && !from_env,
+                    |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .h(px(18.0))
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .bg(rgba(p.success_bg))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.success_fg))
+                                .child("saved"),
+                        )
+                    },
+                )
+                .when(
+                    auth_kind != AuthKind::LocalCli && !stored && !from_env,
+                    |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .h(px(18.0))
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .bg(rgb(p.surface_muted))
+                                .text_size(px(9.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(p.text_secondary))
+                                .child("not set"),
+                        )
+                    },
+                ),
         );
 
-    if from_env {
+    if auth_kind == AuthKind::LocalCli {
+        card = local_cli_card(card, editor, p, this.clone(), view);
+    } else if from_env {
         card = card.child(message_bar(
             p,
             BarTone::Info,
-            format!("Set by {key_var}"),
+            format!("Set by {}", key_var.unwrap_or_default()),
             Some(
                 "The environment variable wins. Clear it (then start MaxTokens again) to save a key here."
                     .into(),
@@ -420,4 +473,127 @@ pub fn render(
         card = card.child(message_bar(p, tone, message, None, None));
     }
     card
+}
+
+/// Whether `CODEX_HOME` points the Codex CLI (and this card's subtitle) at a
+/// non-default home.
+fn codex_home_from_env() -> bool {
+    std::env::var("CODEX_HOME")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// The body of a local-CLI provider's card (Codex): no input field — the
+/// credential is the Codex CLI's `auth.json`, read read-only. **Test**
+/// fetches the quota once through that login; **Recheck** re-reads it after
+/// reconfiguring the host (e.g. right after `codex login`).
+fn local_cli_card(
+    card: Div,
+    editor: &KeyEditor,
+    p: &Palette,
+    this: WeakEntity<SettingsView>,
+    view: &SettingsView,
+) -> Div {
+    let provider = editor.provider;
+    let busy = editor.testing || editor.saving;
+
+    let test_this = this.clone();
+    let test_state = std::sync::Arc::clone(&view.state);
+    let test = outline_button(
+        p,
+        ("key-test", editor.input.entity_id()),
+        if editor.testing { "Testing…" } else { "Test" },
+        !busy,
+    );
+    let test = if !busy {
+        test.on_click(move |_, window, cx| {
+            let state = std::sync::Arc::clone(&test_state);
+            let weak = test_this.clone();
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(editor) = view.editor_mut(provider) {
+                    editor.testing = true;
+                    editor.status = None;
+                }
+                cx.notify();
+            });
+            let task = cx
+                .background_executor()
+                .spawn(async move { state.host.test_key(provider, "") });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.finish_test(provider, result, window, cx)
+                        });
+                    });
+                })
+                .detach();
+        })
+    } else {
+        test
+    };
+
+    let recheck_this = this.clone();
+    let recheck_state = std::sync::Arc::clone(&view.state);
+    let recheck = crate::views::pill_button(
+        p,
+        ("key-recheck", editor.input.entity_id()),
+        if editor.saving {
+            "Rechecking…"
+        } else {
+            "Recheck"
+        },
+        true,
+    );
+    let recheck = if !busy {
+        recheck.on_click(move |_, window, cx| {
+            let state = std::sync::Arc::clone(&recheck_state);
+            let weak = recheck_this.clone();
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(editor) = view.editor_mut(provider) {
+                    editor.saving = true;
+                    editor.status = None;
+                }
+                cx.notify();
+            });
+            let task = cx.background_executor().spawn(async move {
+                state.host.reconfigure().map_err(|e| e.to_string())?;
+                state.host.refresh();
+                Ok::<(), String>(())
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.finish_recheck(provider, result, window, cx)
+                        });
+                    });
+                })
+                .detach();
+        })
+    } else {
+        recheck.opacity(0.55)
+    };
+
+    card.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(test)
+            .child(recheck)
+            .child(div().flex_1())
+            .child(text(
+                "Read-only: MaxTokens never refreshes or rewrites auth.json.",
+                10.0,
+                p.text_tertiary,
+            )),
+    )
+    .child(text(
+        "Uses your Codex CLI login. Run `codex login` if you are not signed in, then Recheck.",
+        10.5,
+        p.text_tertiary,
+    ))
 }

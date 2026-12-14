@@ -17,7 +17,7 @@ use maxtokens_logic::prefs::{
 };
 use maxtokens_logic::update;
 use usage_core::keystore::KeyInfo;
-use usage_core::model::Provider;
+use usage_core::model::{AuthKind, Provider};
 
 use crate::app::AppState;
 use crate::shell;
@@ -170,6 +170,10 @@ impl SettingsView {
         let status = match result {
             Ok(usage) => match usage.error {
                 Some(error) => Err(error),
+                None if provider.auth_kind() == AuthKind::LocalCli => Ok(format!(
+                    "Connected — {} quota windows.",
+                    usage.windows.len()
+                )),
                 None if usage.windows.is_empty() => {
                     Ok("The key works — the provider reported no quota windows.".into())
                 }
@@ -182,6 +186,35 @@ impl SettingsView {
         };
         if let Some(editor) = self.editor_mut(provider) {
             editor.testing = false;
+            editor.status = Some(status);
+        }
+        cx.notify();
+    }
+
+    /// After a local-CLI **Recheck**: the host has been reconfigured, so
+    /// re-read the credential state (the badge follows `local_ready`) and
+    /// say whether the login is there now.
+    pub(crate) fn finish_recheck(
+        &mut self,
+        provider: Provider,
+        result: Result<(), String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.refresh_keys();
+        self.state.host.refresh();
+        let connected = self
+            .state
+            .keys()
+            .into_iter()
+            .any(|info| info.provider == provider && info.local_ready);
+        let status = match result {
+            Ok(()) if connected => Ok("Connected — Codex CLI login found.".into()),
+            Ok(()) => Err("Still not signed in — run `codex login`, then Recheck.".into()),
+            Err(error) => Err(error),
+        };
+        if let Some(editor) = self.editor_mut(provider) {
+            editor.saving = false;
             editor.status = Some(status);
         }
         cx.notify();
@@ -541,7 +574,7 @@ impl SettingsView {
             .child(section_title(
                 p,
                 "Providers",
-                "Keys are kept in Windows Credential Manager. Environment variables always win.",
+                "API keys are kept in Windows Credential Manager; environment variables always win. Codex reads your Codex CLI login read-only.",
             ));
         if let Some(error) = self.state.keys_error() {
             page = page.child(message_bar(
@@ -566,7 +599,7 @@ impl SettingsView {
             }
         }
         page.child(text(
-            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling.",
+            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling. For Codex, Test and Recheck use your local Codex CLI login — nothing is pasted or saved.",
             10.5,
             p.text_tertiary,
         ))

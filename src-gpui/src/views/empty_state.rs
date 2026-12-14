@@ -36,8 +36,8 @@ pub fn render(
                 .text_color(rgb(p.text_secondary))
                 .text_center()
                 .child(
-                    "Add an API key for z.ai or OpenCode Go and their remaining quota \
-                     appears here and in the tray tooltip.",
+                    "Add an API key for z.ai or OpenCode Go, or sign in with the Codex CLI, \
+                     and their remaining quota appears here and in the tray tooltip.",
                 ),
         );
 
@@ -65,7 +65,7 @@ pub fn render(
     card.child(add)
         .child(
             text(
-                "Environment variables ZAI_API_KEY / OPENCODE_GO_API_KEY work too.",
+                "Environment variables ZAI_API_KEY / OPENCODE_GO_API_KEY work too, as does a Codex CLI login (`codex login`).",
                 10.5,
                 p.text_tertiary,
             )
@@ -79,7 +79,7 @@ pub fn waiting(state: &AppState, p: &Palette) -> AnyElement {
     let detail = state
         .keys()
         .iter()
-        .filter(|info| info.from_env || info.stored)
+        .filter(|info| info.from_env || info.stored || info.local_ready)
         .map(|info| info.name)
         .collect::<Vec<_>>()
         .join(", ");

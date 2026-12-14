@@ -64,6 +64,18 @@ pub struct AppState {
     dark: AtomicBool,
 }
 
+/// The settings view's per-provider credential state: environment first,
+/// then the store, plus Codex's local CLI login against the host's Codex
+/// home (never the developer's machine beyond the resolved home).
+fn load_infos(host: &Host) -> Result<Vec<KeyInfo>, usage_core::Error> {
+    keystore::infos_with_local(host.keys(), usage_core::keys::from_env, |p| {
+        p.auth_kind() == usage_core::model::AuthKind::LocalCli
+            && host
+                .codex_home()
+                .is_some_and(usage_core::providers::codex::has_local_login)
+    })
+}
+
 impl AppState {
     fn new(
         host: Arc<Host>,
@@ -72,7 +84,7 @@ impl AppState {
         events_rx: async_channel::Receiver<AppEvent>,
     ) -> Arc<AppState> {
         let prefs = Prefs::load();
-        let (keys, keys_error) = match keystore::infos(host.keys()) {
+        let (keys, keys_error) = match load_infos(&host) {
             Ok(infos) => (infos, None),
             Err(e) => (Vec::new(), Some(e.to_string())),
         };
@@ -143,7 +155,7 @@ impl AppState {
     /// Re-reads the credential store (presence only; never the key) and asks
     /// the views to re-render.
     pub fn refresh_keys(&self) {
-        match keystore::infos(self.host.keys()) {
+        match load_infos(&self.host) {
             Ok(infos) => {
                 *self.keys.lock().unwrap_or_else(|e| e.into_inner()) = infos;
                 *self.keys_error.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -170,7 +182,7 @@ impl AppState {
     pub fn first_run(&self) -> bool {
         self.keys()
             .iter()
-            .all(|info| !info.from_env && !info.stored)
+            .all(|info| !info.from_env && !info.stored && !info.local_ready)
     }
 
     /// Reads the scheduler and updates the tray tooltip if the text moved.

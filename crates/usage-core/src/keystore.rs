@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::keys;
-use crate::model::Provider;
+use crate::model::{AuthKind, Provider};
 
 /// Service name under which keys are filed in the OS credential store; the
 /// account is the provider id (`maxtokens` / `zai`, `maxtokens` / `opencode-go`).
@@ -70,6 +70,11 @@ pub fn resolve_with(
     store: &dyn KeyStore,
     env: impl Fn(Provider) -> Option<String>,
 ) -> Result<Option<ResolvedKey>> {
+    // A local-CLI provider (Codex) has no key to resolve: its credential is
+    // the Codex CLI's `auth.json`, which the adapter reads itself.
+    if provider.auth_kind() == AuthKind::LocalCli {
+        return Ok(None);
+    }
     if let Some(key) = env(provider) {
         return Ok(Some(ResolvedKey {
             key,
@@ -88,25 +93,48 @@ pub struct KeyInfo {
     pub provider: Provider,
     /// Display name ("z.ai GLM Coding Plan").
     pub name: &'static str,
-    /// Environment variable that would override a saved key.
-    pub key_var: &'static str,
+    /// Environment variable that would override a saved key (`None` for
+    /// local-CLI providers such as Codex).
+    pub key_var: Option<&'static str>,
+    /// How the credential is obtained (`ApiKey` vs a local CLI login).
+    pub auth_kind: AuthKind,
     /// Where to get a key ("z.ai console → API keys").
     pub hint: &'static str,
     /// The environment variable is set: it wins over any saved key.
     pub from_env: bool,
     /// A key is saved in the store (shadowed while `from_env` is true).
     pub stored: bool,
+    /// A usable local CLI login exists (Codex only; always `false` in the
+    /// pure [`infos_with`]).
+    pub local_ready: bool,
 }
 
 /// [`KeyInfo`] for every provider, in catalog order.
 pub fn infos(store: &dyn KeyStore) -> Result<Vec<KeyInfo>> {
-    infos_with(store, keys::from_env)
+    let home = crate::providers::codex::resolve_home();
+    infos_with_local(store, keys::from_env, |p| {
+        p.auth_kind() == AuthKind::LocalCli
+            && home
+                .as_deref()
+                .is_some_and(crate::providers::codex::has_local_login)
+    })
 }
 
-/// [`infos`] over an explicit environment lookup (tests).
+/// [`infos`] over an explicit environment lookup (tests; pure — it never
+/// touches the host filesystem, so `local_ready` is `false`).
 pub fn infos_with(
     store: &dyn KeyStore,
     env: impl Fn(Provider) -> Option<String>,
+) -> Result<Vec<KeyInfo>> {
+    infos_with_local(store, env, |_| false)
+}
+
+/// [`infos`] over explicit environment and local-login lookups (the app
+/// passes `codex::has_local_login` over the host's Codex home).
+pub fn infos_with_local(
+    store: &dyn KeyStore,
+    env: impl Fn(Provider) -> Option<String>,
+    local_check: impl Fn(Provider) -> bool,
 ) -> Result<Vec<KeyInfo>> {
     Provider::ALL
         .iter()
@@ -115,9 +143,11 @@ pub fn infos_with(
                 provider: *p,
                 name: p.display_name(),
                 key_var: keys::key_var(*p),
+                auth_kind: p.auth_kind(),
                 hint: keys::key_source(*p),
                 from_env: env(*p).is_some(),
-                stored: store.get(*p)?.is_some(),
+                stored: p.auth_kind() == AuthKind::ApiKey && store.get(*p)?.is_some(),
+                local_ready: p.auth_kind() == AuthKind::LocalCli && local_check(*p),
             })
         })
         .collect()
@@ -310,22 +340,46 @@ mod tests {
         let store = MemoryStore::with(&[(Provider::Zai, "secret-value")]);
         let env = |p: Provider| (p == Provider::OpenCodeGo).then(|| "env-value".to_string());
         let infos = infos_with(&store, env).unwrap();
-        assert_eq!(infos.len(), 2);
-        assert_eq!(infos[0].key_var, "OPENCODE_GO_API_KEY");
-        assert_eq!(infos[1].key_var, "ZAI_API_KEY");
+        assert_eq!(infos.len(), 3);
+        assert_eq!(infos[0].key_var, Some("OPENCODE_GO_API_KEY"));
+        assert_eq!(infos[1].key_var, Some("ZAI_API_KEY"));
         assert_eq!(infos[1].name, "z.ai GLM Coding Plan");
         assert!(infos[0].hint.contains("API keys"), "{infos:?}");
         assert!(infos[0].from_env && !infos[0].stored, "{infos:?}");
         assert!(!infos[1].from_env && infos[1].stored, "{infos:?}");
+        // Codex: no key variable, and the pure `infos_with` never touches
+        // the filesystem, so it cannot claim a local login.
+        let codex = &infos[2];
+        assert_eq!(codex.provider, Provider::Codex);
+        assert_eq!(codex.key_var, None);
+        assert_eq!(codex.auth_kind, AuthKind::LocalCli);
+        assert!(
+            !codex.from_env && !codex.stored && !codex.local_ready,
+            "{infos:?}"
+        );
         let json = serde_json::to_string(&infos).unwrap();
         assert!(
             json.contains("\"stored\":true") && json.contains("\"from_env\":true"),
             "{json}"
         );
+        assert!(json.contains("\"local_ready\":false"), "{json}");
         assert!(
             !json.contains("secret-value") && !json.contains("env-value"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn infos_with_local_reports_local_logins_and_codex_has_no_resolvable_key() {
+        let store = MemoryStore::with(&[(Provider::Codex, "not-a-key-path")]);
+        let infos = infos_with_local(&store, no_env, |p| p == Provider::Codex).unwrap();
+        assert!(infos[2].local_ready, "{infos:?}");
+        assert!(!infos[2].stored, "Codex never stores a key: {infos:?}");
+        assert!(!infos[0].local_ready && !infos[1].local_ready, "{infos:?}");
+        // Even a stored value is never resolved as a Codex key.
+        assert!(resolve_with(Provider::Codex, &store, no_env)
+            .unwrap()
+            .is_none());
     }
 
     #[test]
