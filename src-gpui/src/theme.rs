@@ -182,9 +182,8 @@ impl Palette {
     }
 }
 
-/// Translate the palette into GPUI Component's theme, which the API-key input
-/// (and any future component) reads. Called on the UI thread whenever the
-/// resolved mode changes.
+/// Translate the palette into GPUI Component's theme, which the kit widgets
+/// read. Called on the UI thread whenever the resolved mode changes.
 pub fn apply_component_theme(cx: &mut App, dark: bool) {
     use gpui_kit::component::{Theme, ThemeMode};
 
@@ -202,39 +201,153 @@ pub fn apply_component_theme(cx: &mut App, dark: bool) {
     } else {
         Palette::light()
     };
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(13.0);
-    theme.radius = px(6.0);
-    theme.radius_lg = px(8.0);
-    theme.colors.background = rgb(p.surface).into();
-    theme.colors.foreground = rgb(p.text_primary).into();
-    theme.colors.muted_foreground = rgb(p.text_secondary).into();
-    theme.colors.border = rgba(p.stroke_strong).into();
-    theme.colors.input = rgba(p.stroke_strong).into();
-    theme.colors.ring = rgb(p.primary).into();
-    theme.colors.primary = rgb(p.primary).into();
-    theme.colors.primary_foreground = rgb(p.primary_foreground).into();
-    theme.colors.primary_hover = rgb(p.primary_hover).into();
-    theme.colors.primary_active = rgb(p.primary_pressed).into();
-    theme.colors.caret = rgb(p.primary).into();
-    theme.colors.selection = rgba(p.brand_tint_hover).into();
-    theme.colors.accent = rgb(p.surface_muted).into();
-    theme.colors.accent_foreground = rgb(p.text_primary).into();
-    theme.colors.popover = rgb(p.surface_card).into();
-    theme.colors.popover_foreground = rgb(p.text_primary).into();
-    theme.colors.muted = rgb(p.surface_muted).into();
-    theme.colors.danger = rgb(p.danger).into();
-    theme.colors.danger_foreground = rgb(p.danger_fg).into();
-    theme.colors.success = rgb(p.success).into();
-    theme.colors.success_foreground = rgb(p.success_fg).into();
-    theme.colors.warning = rgb(p.caution).into();
-    theme.colors.warning_foreground = rgb(p.caution_fg).into();
-    theme.colors.button = rgb(p.surface_muted).into();
-    theme.colors.button_hover = rgba(p.hover).into();
-    theme.colors.button_active = rgba(p.pressed).into();
-    theme.colors.button_foreground = rgb(p.text_primary).into();
-    theme.colors.link = rgb(p.link).into();
-    theme.colors.scrollbar = rgba(p.stroke_strong).into();
+    // `Theme::update` reconciles the resolved tokens and pushes the theme to
+    // the Base layer after the colours change, unlike `Theme::global_mut`.
+    Theme::update(cx, |theme| {
+        theme.font_size = px(13.0);
+        theme.radius = px(6.0);
+        theme.radius_lg = px(8.0);
+
+        let c = &mut theme.colors;
+        c.background = rgb(p.surface).into();
+        c.foreground = rgb(p.text_primary).into();
+        c.popover = rgb(p.surface_card).into();
+        c.popover_foreground = rgb(p.text_primary).into();
+        c.muted = rgb(p.surface_muted).into();
+        c.muted_foreground = rgb(p.text_secondary).into();
+        // Component ghost hovers halve the accent alpha in dark mode.
+        c.accent = if dark {
+            rgba(p.pressed).into()
+        } else {
+            rgba(p.hover).into()
+        };
+        c.accent_foreground = rgb(p.text_primary).into();
+        c.secondary = rgb(p.surface_muted).into();
+        c.secondary_hover = rgba(p.hover).into();
+        c.secondary_active = rgb(p.surface).into();
+        c.secondary_foreground = rgb(p.text_primary).into();
+        c.primary = rgb(p.primary).into();
+        c.primary_hover = rgb(p.primary_hover).into();
+        c.primary_active = rgb(p.primary_pressed).into();
+        c.primary_foreground = rgb(p.primary_foreground).into();
+        c.border = rgba(p.stroke_strong).into();
+        c.input = rgba(p.stroke_strong).into();
+        c.ring = rgb(p.primary).into();
+        c.caret = rgb(p.primary).into();
+        c.selection = rgba(p.brand_tint_hover).into();
+        c.link = rgb(p.link).into();
+        c.link_hover = rgb(p.primary_hover).into();
+        c.link_active = rgb(p.primary_pressed).into();
+        c.accordion = rgb(p.surface_muted).into();
+        c.group_box = rgb(p.surface_muted).into();
+        c.group_box_foreground = rgb(p.text_primary).into();
+        c.description_list_label = rgb(p.surface_muted).into();
+        c.description_list_label_foreground = rgb(p.text_secondary).into();
+        c.drag_border = rgb(p.focus_ring).into();
+        c.drop_target = rgba(p.brand_tint).into();
+        c.overlay = rgba(0x00000066).into();
+
+        c.button = rgb(p.surface_muted).into();
+        c.button_hover = rgba(p.hover).into();
+        c.button_active = rgba(p.pressed).into();
+        c.button_foreground = rgb(p.text_primary).into();
+        c.button_primary = rgb(p.primary).into();
+        c.button_primary_hover = rgb(p.primary_hover).into();
+        c.button_primary_active = rgb(p.primary_pressed).into();
+        c.button_primary_foreground = rgb(p.primary_foreground).into();
+        c.button_secondary = rgb(p.surface_muted).into();
+        c.button_secondary_hover = rgba(p.hover).into();
+        c.button_secondary_active = rgba(p.pressed).into();
+        c.button_secondary_foreground = rgb(p.text_primary).into();
+
+        c.danger = rgb(p.danger).into();
+        c.danger_hover = rgb(p.danger_fg).into();
+        c.danger_active = rgb(p.danger_fg).into();
+        c.danger_foreground = rgb(p.danger_fg).into();
+        c.button_danger = rgb(p.danger).into();
+        c.button_danger_hover = rgb(p.danger_fg).into();
+        c.button_danger_active = rgb(p.danger_fg).into();
+        c.button_danger_foreground = rgb(p.primary_foreground).into();
+        c.info = rgb(p.primary).into();
+        c.info_hover = rgb(p.primary_hover).into();
+        c.info_active = rgb(p.primary_pressed).into();
+        c.info_foreground = rgb(p.primary_foreground).into();
+        c.button_info = rgb(p.primary).into();
+        c.button_info_hover = rgb(p.primary_hover).into();
+        c.button_info_active = rgb(p.primary_pressed).into();
+        c.button_info_foreground = rgb(p.primary_foreground).into();
+        c.success = rgb(p.success).into();
+        c.success_hover = rgb(p.success_fg).into();
+        c.success_active = rgb(p.success_fg).into();
+        c.success_foreground = rgb(p.success_fg).into();
+        c.button_success = rgb(p.success).into();
+        c.button_success_hover = rgb(p.success_fg).into();
+        c.button_success_active = rgb(p.success_fg).into();
+        c.button_success_foreground = rgb(p.primary_foreground).into();
+        c.warning = rgb(p.caution).into();
+        c.warning_hover = rgb(p.caution_fg).into();
+        c.warning_active = rgb(p.caution_fg).into();
+        c.warning_foreground = rgb(p.caution_fg).into();
+        c.button_warning = rgb(p.caution).into();
+        c.button_warning_hover = rgb(p.caution_fg).into();
+        c.button_warning_active = rgb(p.caution_fg).into();
+        c.button_warning_foreground = rgb(p.primary_foreground).into();
+
+        c.progress_bar = rgb(p.primary).into();
+        c.skeleton = rgb(p.surface_muted).into();
+        c.slider_bar = rgb(p.primary).into();
+        c.slider_thumb = rgb(p.primary).into();
+        c.switch = rgb(p.primary).into();
+        c.switch_thumb = rgb(p.surface).into();
+        c.scrollbar = rgba(p.stroke_strong).into();
+        c.scrollbar_thumb = rgba(p.stroke).into();
+        c.scrollbar_thumb_hover = rgba(p.stroke_strong).into();
+
+        c.sidebar = rgb(p.shell).into();
+        c.sidebar_accent = rgb(p.segment_active).into();
+        c.sidebar_accent_foreground = rgb(p.text_primary).into();
+        c.sidebar_border = rgba(p.stroke).into();
+        c.sidebar_foreground = rgb(p.text_primary).into();
+        c.sidebar_primary = rgb(p.primary).into();
+        c.sidebar_primary_foreground = rgb(p.primary_foreground).into();
+        c.tab = rgb(p.surface).into();
+        c.tab_active = rgb(p.segment_active).into();
+        c.tab_active_foreground = rgb(p.text_primary).into();
+        c.tab_bar = rgb(p.surface_muted).into();
+        c.tab_bar_segmented = rgb(p.surface_muted).into();
+        c.tab_foreground = rgb(p.text_secondary).into();
+        c.title_bar = rgb(p.surface).into();
+        c.title_bar_border = rgba(p.stroke).into();
+        c.status_bar = rgb(p.surface).into();
+        c.status_bar_border = rgba(p.stroke).into();
+        c.window_border = rgba(p.stroke_strong).into();
+
+        c.list = rgb(p.surface).into();
+        c.list_hover = rgba(p.hover).into();
+        c.list_active = rgb(p.segment_active).into();
+        c.list_active_border = rgba(p.stroke_strong).into();
+        c.list_even = rgb(p.surface_card).into();
+        c.list_head = rgb(p.surface_muted).into();
+        c.list_highlight_foreground = rgb(p.primary).into();
+        c.table = rgb(p.surface).into();
+        c.table_even = rgb(p.surface_card).into();
+        c.table_hover = rgba(p.hover).into();
+        c.table_active = rgb(p.segment_active).into();
+        c.table_active_border = rgba(p.stroke_strong).into();
+        c.table_head = rgb(p.surface_muted).into();
+        c.table_head_foreground = rgb(p.text_secondary).into();
+        c.table_foot = rgb(p.surface_muted).into();
+        c.table_foot_foreground = rgb(p.text_secondary).into();
+        c.table_row_border = rgba(p.stroke).into();
+        c.chart_1 = rgb(p.primary).into();
+        c.chart_2 = rgb(p.bar_ok).into();
+        c.chart_3 = rgb(p.caution).into();
+        c.chart_4 = rgb(p.danger).into();
+        c.chart_5 = rgb(p.link).into();
+        c.chart_bullish = rgb(p.success).into();
+        c.chart_bearish = rgb(p.danger).into();
+        c.chart_grid = rgba(p.stroke).into();
+    });
 }
 
 /// A quick check used to decide whether the component theme needs updating.

@@ -9,6 +9,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::flyout::Rect;
@@ -24,8 +26,8 @@ use crate::shell;
 use crate::theme::{self, Palette};
 use crate::views::key_editor::{self, KeyEditor};
 use crate::views::{
-    icon_button, message_bar, pill_button, segmented, semibold, text, BarTone, ICON_CLOSE,
-    ICON_EXTERNAL,
+    icon_button, message_bar, pill_button, segmented, semibold, text, BarTone, SegmentStyle,
+    ICON_CLOSE, ICON_EXTERNAL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -305,43 +307,39 @@ fn nav_item(
     active: bool,
     this: WeakEntity<SettingsView>,
     tab: Tab,
-) -> Stateful<Div> {
-    let hover = p.hover;
-    let ink = if active {
-        p.text_primary
-    } else {
-        p.text_secondary
-    };
-    let mut item = div()
-        .id(id)
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .selected(active)
+        .xsmall()
         .w_full()
         .h(px(30.0))
         .px(px(8.0))
         .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .gap(px(6.0))
         .cursor_pointer()
-        .text_size(px(12.0))
-        .font_weight(if active {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(rgb(ink))
-        .child(label)
+        .when(active, |this| this.bg(rgb(p.segment_active)))
+        .child(
+            div()
+                .w_full()
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active {
+                    p.text_primary
+                } else {
+                    p.text_secondary
+                }))
+                .child(label),
+        )
         .on_click(move |_, _window, cx| {
             let _ = this.update(cx, |view, cx| {
                 view.tab = tab;
                 cx.notify();
             });
-        });
-    if active {
-        item = item.bg(rgb(p.segment_active));
-    } else {
-        item = item.hover(move |this| this.bg(rgba(hover)));
-    }
-    item
+        })
 }
 
 fn section_title(p: &Palette, title: &str, description: &str) -> Div {
@@ -456,11 +454,16 @@ impl Render for SettingsView {
         self.state.apply_theme(cx, window.appearance());
         let this = cx.entity().downgrade();
 
-        let close = icon_button(&p, "settings-close", ICON_CLOSE, p.text_secondary).on_click(
-            |_, window, _| {
-                window.remove_window();
-            },
-        );
+        let close = icon_button(
+            "settings-close",
+            "Close",
+            ICON_CLOSE,
+            p.text_secondary,
+            26.0,
+        )
+        .on_click(|_, window, _| {
+            window.remove_window();
+        });
 
         let title_bar = div()
             .w_full()
@@ -646,6 +649,7 @@ impl SettingsView {
                 ("Detailed", prefs.layout == Layout::Detailed),
                 ("Compact", prefs.layout == Layout::Compact),
             ],
+            SegmentStyle::STANDARD,
             {
                 let weak = this.clone();
                 move |index, _window, cx| {
@@ -670,6 +674,7 @@ impl SettingsView {
                 ("Left", prefs.metric == Metric::Left),
                 ("Used", prefs.metric == Metric::Used),
             ],
+            SegmentStyle::STANDARD,
             {
                 let weak = this.clone();
                 move |index, _window, cx| {
@@ -768,7 +773,7 @@ impl SettingsView {
         let mut actions = div().flex().items_center().gap(px(6.0));
         let check_state = Arc::clone(&self.state);
         actions = actions.child(
-            pill_button(p, "about-check", "Check for updates", false).on_click(
+            pill_button("about-check", "Check for updates", false).on_click(
                 move |_, _window, _cx| {
                     update::check_in_background(&check_state.updates);
                 },
@@ -776,43 +781,43 @@ impl SettingsView {
         );
         if let Some((label, enabled)) = &view.install {
             let install_state = Arc::clone(&self.state);
-            let mut button = pill_button(p, "about-install", label.clone(), true);
-            if *enabled {
-                button = button.on_click(move |_, _window, _cx| {
+            let button = pill_button("about-install", label.clone(), true)
+                .disabled(!*enabled)
+                .on_click(move |_, _window, _cx| {
                     if let Err(e) = update::install_in_background(&install_state.updates) {
                         eprintln!("maxtokens: cannot install the update: {e}");
                     }
                 });
-            } else {
-                button = button.opacity(0.55);
-            }
             actions = actions.child(button);
         }
         actions = actions.child(
-            div()
-                .id("about-releases")
+            Button::new("about-releases")
+                .ghost()
+                .xsmall()
                 .h(px(26.0))
                 .px(px(8.0))
                 .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .gap(px(4.0))
                 .cursor_pointer()
-                .text_size(px(12.0))
-                .text_color(rgb(p.text_primary))
-                .hover(move |this| this.bg(rgba(p.hover)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.text_primary))
+                        .child(
+                            svg()
+                                .data(ICON_EXTERNAL)
+                                .size(px(12.0))
+                                .text_color(rgb(p.text_tertiary)),
+                        )
+                        .child("GitHub Releases"),
+                )
                 .on_click(move |_, _window, _cx| {
                     if let Err(e) = shell::open_url(update::RELEASES_URL) {
                         eprintln!("maxtokens: cannot open the releases page: {e}");
                     }
-                })
-                .child(
-                    svg()
-                        .data(ICON_EXTERNAL)
-                        .size(px(12.0))
-                        .text_color(rgb(p.text_tertiary)),
-                )
-                .child("GitHub Releases"),
+                }),
         );
         page = page.child(actions);
 

@@ -57,10 +57,9 @@ pub fn render(
         );
     }
 
-    let add =
-        pill_button(p, "empty-add-key", "Add API key", true).on_click(move |_, _window, cx| {
-            let _ = this.update(cx, |this, cx| this.add_key(cx));
-        });
+    let add = pill_button("empty-add-key", "Add API key", true).on_click(move |_, _window, cx| {
+        let _ = this.update(cx, |this, cx| this.add_key(cx));
+    });
 
     card.child(add)
         .child(

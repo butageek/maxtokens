@@ -41,7 +41,7 @@ pub fn render(
                 format!("Install v{version}")
             };
             let button =
-                pill_button(p, "update-install", label, true).on_click(move |_, _window, _cx| {
+                pill_button("update-install", label, true).on_click(move |_, _window, _cx| {
                     if let Err(e) = update::install_in_background(&install_state.updates) {
                         eprintln!("maxtokens: cannot install the update: {e}");
                     }
@@ -50,7 +50,7 @@ pub fn render(
         }
         State::Failed(_) => {
             let retry_state = std::sync::Arc::clone(state);
-            let button = pill_button(p, "update-recheck", "Check again", false).on_click(
+            let button = pill_button("update-recheck", "Check again", false).on_click(
                 move |_, _window, _cx| {
                     update::check_in_background(&retry_state.updates);
                 },

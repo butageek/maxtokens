@@ -26,7 +26,7 @@ MB, not the WebView2 hundreds.
 | CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. Env keys, plus the Codex CLI login discovery. |
 | Logic | `crates/maxtokens-logic/src/` | Tauri- and GPUI-free: `host.rs` (keys → scheduler + tooltip/menu strings), `flyout.rs` (state machine, placement maths, gate), `prefs.rs` (`%APPDATA%\MaxTokens\settings.json`), `format.rs` (the ported React formatting helpers), `update.rs` (GitHub check + installer command). All unit-tested on Linux/WSL. |
 | App | `src-gpui/` | Crate `maxtokens`, binary `maxtokens`. `app.rs` (GPUI boot, `AppState`, 250 ms event/refresh tick), `theme.rs` (Notion paper/matte palettes + component theme), `main.rs` (DPI, release single-instance, `--quit`). `shell/` = native Windows (tray worker, flyout window, watchdog, DWM/monitor helpers, single-instance). `views/` = GPUI flyout and Settings. |
-| UI | `src-gpui/src/views/` | `flyout_window.rs` (surface + tick), `app_bar.rs`, `provider_list.rs` (detailed + compact + drill-in), `empty_state.rs`, `update_prompt.rs`, `settings_window.rs` (Providers / Appearance / About), `key_editor.rs`. shadcn-like look re-implemented with GPUI `div` + `gpui-component`'s `Input`; tokens in `theme.rs`, no `dark:` pairs. |
+| UI | `src-gpui/src/views/` | `flyout_window.rs` (surface + tick), `app_bar.rs`, `provider_list.rs` (detailed + compact + drill-in), `empty_state.rs`, `update_prompt.rs`, `settings_window.rs` (Providers / Appearance / About), `key_editor.rs`. shadcn-like look with shared helpers over `gpui-component` (`Button`, `Tag`, `Input`) plus GPUI `div`; tokens in `theme.rs`, no `dark:` pairs. |
 
 ## Workspace layout
 

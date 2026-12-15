@@ -1,8 +1,9 @@
-//! The flyout's provider list: the detailed view (a hairline-separated section
-//! per provider, every quota window with a pill bar, counters and an inline
-//! hover detail) and the compact view (one tight summary row per provider with
-//! a drill-in detail view).
+//! The flyout's provider list: the detailed view (a card per provider, every
+//! quota window with a pill bar, counters and an inline hover tooltip) and the
+//! compact view (one tight summary card per provider with a drill-in detail
+//! view).
 
+use gpui_kit::component::tag::Tag;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::format::{
@@ -14,8 +15,8 @@ use usage_core::model::{QuotaWindow, Usage};
 
 use crate::theme::Palette;
 use crate::views::{
-    bar_color, message_bar, percent_text, provider_tile, quota_bar, status_dot, text, BarTone,
-    ICON_BACK, ICON_CHEVRON_RIGHT,
+    bar_color, message_bar, mini_tag, percent_text, provider_tile, quota_bar, status_dot, text,
+    BarTone, ICON_BACK, ICON_CHEVRON_RIGHT,
 };
 
 use super::flyout_window::FlyoutView;
@@ -29,19 +30,17 @@ fn dot_color(p: &Palette, status: DotStatus) -> u32 {
     }
 }
 
-fn plan_badge(p: &Palette, plan: &str) -> Div {
-    div()
-        .flex_none()
-        .h(px(15.0))
-        .px(px(4.5))
-        .rounded(px(3.5))
-        .bg(rgba(p.brand_tint))
-        .flex()
-        .items_center()
-        .text_size(px(9.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(p.primary))
-        .child(plan.to_string())
+fn plan_badge(p: &Palette, plan: &str) -> Tag {
+    mini_tag(plan.to_string(), p.brand_tint, p.primary, None)
+}
+
+fn limited_tag(p: &Palette) -> Tag {
+    mini_tag("LIMITED", p.danger_bg, p.danger_fg, Some(p.danger_border))
+        .h(px(14.0))
+        .px(px(3.5))
+        .rounded(px(3.0))
+        .text_size(px(8.5))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// One line: the mark, the provider's name, its plan, then the presence dot
@@ -71,12 +70,12 @@ fn header(p: &Palette, usage: &Usage, now: chrono::DateTime<chrono::Utc>) -> Div
                 .min_w(px(0.0))
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(provider_tile(p, usage.provider, 18.0))
+                .gap(px(5.0))
+                .child(provider_tile(p, usage.provider, 20.0))
                 .child(
                     div()
                         .min_w(px(0.0))
-                        .text_size(px(12.0))
+                        .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text_primary))
                         .truncate()
@@ -166,7 +165,6 @@ fn window_row(
         .flex()
         .flex_col()
         .gap(px(3.0))
-        .py(px(1.5))
         .tooltip(move |_window, cx| {
             let summary = tip_summary.clone();
             let resets = tip_resets.clone();
@@ -213,24 +211,7 @@ fn window_row(
                             .child(amount),
                     )
                 })
-                .when(is_limited(window), |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(14.0))
-                            .px(px(3.5))
-                            .rounded(px(3.0))
-                            .bg(rgba(p.danger_bg))
-                            .border_1()
-                            .border_color(rgba(p.danger_border))
-                            .flex()
-                            .items_center()
-                            .text_size(px(8.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.danger_fg))
-                            .child("LIMITED"),
-                    )
-                })
+                .when(is_limited(window), |this| this.child(limited_tag(p)))
                 .child(
                     div()
                         .flex_none()
@@ -265,17 +246,30 @@ fn provider_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(8.0))
+        .p(px(10.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(rgba(p.stroke))
+        .bg(rgb(p.surface_card))
+        .shadow_xs()
         .child(header(p, usage, now));
     if let Some(error) = error_bar(p, usage) {
         section = section.child(error);
     }
     if usage.windows.is_empty() && usage.error.is_none() {
-        section = section
-            .child(text("Waiting for the first reading…", 11.0, p.text_secondary).py(px(3.0)));
+        section = section.child(text(
+            "Waiting for the first reading…",
+            11.0,
+            p.text_secondary,
+        ));
     }
-    for (index, window) in usage.windows.iter().enumerate() {
-        section = section.child(window_row(p, usage, window, index, metric, now));
+    if !usage.windows.is_empty() {
+        let mut rows = div().w_full().flex().flex_col().gap(px(7.0));
+        for (index, window) in usage.windows.iter().enumerate() {
+            rows = rows.child(window_row(p, usage, window, index, metric, now));
+        }
+        section = section.child(rows);
     }
     section
 }
@@ -301,11 +295,14 @@ fn compact_row(
         .flex()
         .items_center()
         .gap(px(7.0))
-        .py(px(4.5))
-        .px(px(4.0))
-        .rounded(px(6.0))
+        .p(px(8.0))
+        .rounded(px(9.0))
+        .border_1()
+        .border_color(rgba(p.stroke))
+        .bg(rgb(p.surface_card))
+        .shadow_xs()
         .cursor_pointer()
-        .hover(move |this| this.bg(rgba(p.hover)))
+        .hover(move |this| this.border_color(rgba(p.stroke_strong)))
         .on_click(move |_, _window, cx| {
             let _ = open_this.update(cx, |this, cx| this.open_compact_detail(provider, cx));
         })
@@ -384,14 +381,7 @@ fn compact_row(
                 .text_color(rgb(p.text_tertiary)),
         );
     if tight.is_some_and(is_limited) {
-        row = row.child(
-            div()
-                .flex_none()
-                .text_size(px(9.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.danger_fg))
-                .child("LIMITED"),
-        );
+        row = row.child(text("LIMITED", 9.0, p.danger_fg).font_weight(FontWeight::SEMIBOLD));
     }
     row
 }
@@ -435,24 +425,21 @@ pub fn render(
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(8.0))
                     .child(back)
                     .child(provider_section(p, usage, now, metric))
                     .into_any_element();
             }
         }
-        let mut list = div().w_full().flex().flex_col().gap(px(1.0));
+        let mut list = div().w_full().flex().flex_col().gap(px(7.0));
         for (index, usage) in readings.iter().enumerate() {
             list = list.child(compact_row(p, usage, index, metric, now, this.clone()));
         }
         return list.into_any_element();
     }
 
-    let mut list = div().w_full().flex().flex_col();
-    for (index, usage) in readings.iter().enumerate() {
-        if index > 0 {
-            list = list.child(div().w_full().py(px(5.0)).child(crate::views::hairline(p)));
-        }
+    let mut list = div().w_full().flex().flex_col().gap(px(8.0));
+    for usage in readings {
         list = list.child(provider_section(p, usage, now, metric));
     }
     list.into_any_element()

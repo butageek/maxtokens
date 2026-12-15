@@ -6,7 +6,9 @@
 //! variable to clear instead. Codex (`AuthKind::LocalCli`) has no input at
 //! all: it shows the local CLI login state with Test/Recheck actions.
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::format;
@@ -14,7 +16,7 @@ use usage_core::keystore::{self, KeyInfo};
 use usage_core::model::{AuthKind, Provider};
 
 use crate::theme::Palette;
-use crate::views::{message_bar, text, BarTone};
+use crate::views::{message_bar, pill_button, tag, text, BarTone};
 
 use super::settings_window::SettingsView;
 
@@ -65,70 +67,51 @@ impl KeyEditor {
 }
 
 fn outline_button(
-    p: &Palette,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
-) -> Stateful<Div> {
-    let ink = if enabled {
-        p.text_primary
-    } else {
-        p.text_disabled
-    };
-    let hover = p.hover;
-    let mut button = div()
-        .id(id)
+) -> Button {
+    let label: SharedString = label.into();
+    let mut button = Button::new(id)
+        .outline()
+        .xsmall()
         .h(px(26.0))
         .px(px(10.0))
         .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(rgb(p.surface))
-        .border_1()
-        .border_color(rgba(if enabled {
-            p.stroke_strong
-        } else {
-            p.stroke_faint
-        }))
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(rgb(ink))
-        .child(label.into());
+        .disabled(!enabled)
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label),
+        );
     if enabled {
-        button = button
-            .cursor_pointer()
-            .hover(move |this| this.bg(rgba(hover)));
-    } else {
-        button = button.opacity(0.6);
+        button = button.cursor_pointer();
     }
     button
 }
 
-fn remove_button(p: &Palette, id: impl Into<ElementId>, enabled: bool) -> Stateful<Div> {
+fn remove_button(p: &Palette, id: impl Into<ElementId>, enabled: bool) -> Button {
     let ink = if enabled {
         p.danger_fg
     } else {
         p.text_disabled
     };
-    let hover_bg = p.danger_bg;
-    let mut button = div()
-        .id(id)
+    let mut button = Button::new(id)
+        .ghost()
+        .xsmall()
         .h(px(26.0))
         .px(px(8.0))
         .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(12.0))
-        .text_color(rgb(ink))
-        .child("Remove");
+        .disabled(!enabled)
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(ink))
+                .child("Remove"),
+        );
     if enabled {
-        button = button
-            .cursor_pointer()
-            .hover(move |this| this.bg(rgba(hover_bg)));
-    } else {
-        button = button.opacity(0.55);
+        button = button.cursor_pointer();
     }
     button
 }
@@ -167,6 +150,45 @@ pub fn render(
         )
     };
 
+    let mut header = div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(crate::views::provider_tile(p, provider, 26.0))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(1.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text_primary))
+                        .child(provider.display_name()),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(rgb(p.text_secondary))
+                        .child(subtitle),
+                ),
+        );
+    if auth_kind == AuthKind::LocalCli {
+        header = header.child(if local_ready {
+            tag("connected", p.success_bg, p.success_fg, None)
+        } else {
+            tag("not signed in", p.surface_muted, p.text_secondary, None)
+        });
+    } else if from_env {
+        header = header.child(tag("environment", p.brand_tint, p.primary, None));
+    } else if stored {
+        header = header.child(tag("saved", p.success_bg, p.success_fg, None));
+    } else {
+        header = header.child(tag("not set", p.surface_muted, p.text_secondary, None));
+    }
+
     let mut card = div()
         .w_full()
         .rounded(px(8.0))
@@ -177,109 +199,7 @@ pub fn render(
         .flex()
         .flex_col()
         .gap(px(8.0))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(crate::views::provider_tile(p, provider, 26.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(1.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text_primary))
-                                .child(provider.display_name()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .text_color(rgb(p.text_secondary))
-                                .child(subtitle),
-                        ),
-                )
-                .when(auth_kind == AuthKind::LocalCli && local_ready, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(p.success_bg))
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.success_fg))
-                            .child("connected"),
-                    )
-                })
-                .when(auth_kind == AuthKind::LocalCli && !local_ready, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgb(p.surface_muted))
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.text_secondary))
-                            .child("not signed in"),
-                    )
-                })
-                .when(auth_kind != AuthKind::LocalCli && from_env, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .bg(rgba(p.brand_tint))
-                            .text_size(px(9.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(p.primary))
-                            .child("environment"),
-                    )
-                })
-                .when(
-                    auth_kind != AuthKind::LocalCli && stored && !from_env,
-                    |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .h(px(18.0))
-                                .px(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(rgba(p.success_bg))
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.success_fg))
-                                .child("saved"),
-                        )
-                    },
-                )
-                .when(
-                    auth_kind != AuthKind::LocalCli && !stored && !from_env,
-                    |this| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .h(px(18.0))
-                                .px(px(6.0))
-                                .rounded(px(4.0))
-                                .bg(rgb(p.surface_muted))
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(p.text_secondary))
-                                .child("not set"),
-                        )
-                    },
-                ),
-        );
+        .child(header);
 
     if auth_kind == AuthKind::LocalCli {
         card = local_cli_card(card, editor, p, this.clone(), view);
@@ -305,46 +225,40 @@ pub fn render(
         let test_state = std::sync::Arc::clone(&view.state);
         let test_raw = raw.clone();
         let test = outline_button(
-            p,
             ("key-test", editor.input.entity_id()),
             if editor.testing { "Testing…" } else { "Test" },
             can_test,
-        );
-        let test = if can_test {
-            test.on_click(move |_, window, cx| {
-                let key = test_raw.clone();
-                let state = std::sync::Arc::clone(&test_state);
-                let weak = test_this.clone();
-                let _ = weak.update(cx, |view, cx| {
-                    if let Some(editor) = view.editor_mut(provider) {
-                        editor.testing = true;
-                        editor.status = None;
-                    }
-                    cx.notify();
-                });
-                let task = cx
-                    .background_executor()
-                    .spawn(async move { state.host.test_key(provider, &key) });
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = task.await;
-                        let _ = cx.update(|window, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                view.finish_test(provider, result, window, cx)
-                            });
+        )
+        .on_click(move |_, window, cx| {
+            let key = test_raw.clone();
+            let state = std::sync::Arc::clone(&test_state);
+            let weak = test_this.clone();
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(editor) = view.editor_mut(provider) {
+                    editor.testing = true;
+                    editor.status = None;
+                }
+                cx.notify();
+            });
+            let task = cx
+                .background_executor()
+                .spawn(async move { state.host.test_key(provider, &key) });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.finish_test(provider, result, window, cx)
                         });
-                    })
-                    .detach();
-            })
-        } else {
-            test
-        };
+                    });
+                })
+                .detach();
+        });
 
         let save_this = this.clone();
         let save_state = std::sync::Arc::clone(&view.state);
         let save_raw = raw.clone();
-        let save = crate::views::pill_button(
-            p,
+        let save = pill_button(
             ("key-save", editor.input.entity_id()),
             if editor.saving {
                 "Saving…"
@@ -354,53 +268,50 @@ pub fn render(
                 "Save"
             },
             true,
-        );
-        let save = if can_save {
-            save.on_click(move |_, window, cx| {
-                let key = save_raw.trim().to_string();
-                let state = std::sync::Arc::clone(&save_state);
-                let weak = save_this.clone();
-                let validated = match keystore::validate(&key) {
-                    Ok(key) => key,
-                    Err(e) => {
+        )
+        .disabled(!can_save)
+        .on_click(move |_, window, cx| {
+            let key = save_raw.trim().to_string();
+            let state = std::sync::Arc::clone(&save_state);
+            let weak = save_this.clone();
+            let validated = match keystore::validate(&key) {
+                Ok(key) => key,
+                Err(e) => {
+                    let _ = weak.update(cx, |view, cx| {
+                        if let Some(editor) = view.editor_mut(provider) {
+                            editor.status = Some(Err(e.to_string()));
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(editor) = view.editor_mut(provider) {
+                    editor.saving = true;
+                    editor.status = None;
+                }
+                cx.notify();
+            });
+            let task = cx.background_executor().spawn(async move {
+                state
+                    .host
+                    .keys()
+                    .set(provider, &validated)
+                    .map_err(|e| e.to_string())?;
+                state.host.reconfigure().map_err(|e| e.to_string())
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
                         let _ = weak.update(cx, |view, cx| {
-                            if let Some(editor) = view.editor_mut(provider) {
-                                editor.status = Some(Err(e.to_string()));
-                            }
-                            cx.notify();
+                            view.finish_save(provider, result, window, cx)
                         });
-                        return;
-                    }
-                };
-                let _ = weak.update(cx, |view, cx| {
-                    if let Some(editor) = view.editor_mut(provider) {
-                        editor.saving = true;
-                        editor.status = None;
-                    }
-                    cx.notify();
-                });
-                let task = cx.background_executor().spawn(async move {
-                    state
-                        .host
-                        .keys()
-                        .set(provider, &validated)
-                        .map_err(|e| e.to_string())?;
-                    state.host.reconfigure().map_err(|e| e.to_string())
-                });
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = task.await;
-                        let _ = cx.update(|window, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                view.finish_save(provider, result, window, cx)
-                            });
-                        });
-                    })
-                    .detach();
-            })
-        } else {
-            save.opacity(0.55)
-        };
+                    });
+                })
+                .detach();
+        });
 
         let remove_this = this.clone();
         let remove_state = std::sync::Arc::clone(&view.state);
@@ -408,40 +319,36 @@ pub fn render(
             p,
             ("key-remove", editor.input.entity_id()),
             stored && !editor.saving,
-        );
-        let remove = if stored && !editor.saving {
-            remove.on_click(move |_, window, cx| {
-                let state = std::sync::Arc::clone(&remove_state);
-                let weak = remove_this.clone();
-                let _ = weak.update(cx, |view, cx| {
-                    if let Some(editor) = view.editor_mut(provider) {
-                        editor.saving = true;
-                        editor.status = None;
-                    }
-                    cx.notify();
-                });
-                let task = cx.background_executor().spawn(async move {
-                    state
-                        .host
-                        .keys()
-                        .delete(provider)
-                        .map_err(|e| e.to_string())?;
-                    state.host.reconfigure().map_err(|e| e.to_string())
-                });
-                window
-                    .spawn(cx, async move |cx| {
-                        let result = task.await;
-                        let _ = cx.update(|window, cx| {
-                            let _ = weak.update(cx, |view, cx| {
-                                view.finish_remove(provider, result, window, cx)
-                            });
+        )
+        .on_click(move |_, window, cx| {
+            let state = std::sync::Arc::clone(&remove_state);
+            let weak = remove_this.clone();
+            let _ = weak.update(cx, |view, cx| {
+                if let Some(editor) = view.editor_mut(provider) {
+                    editor.saving = true;
+                    editor.status = None;
+                }
+                cx.notify();
+            });
+            let task = cx.background_executor().spawn(async move {
+                state
+                    .host
+                    .keys()
+                    .delete(provider)
+                    .map_err(|e| e.to_string())?;
+                state.host.reconfigure().map_err(|e| e.to_string())
+            });
+            window
+                .spawn(cx, async move |cx| {
+                    let result = task.await;
+                    let _ = cx.update(|window, cx| {
+                        let _ = weak.update(cx, |view, cx| {
+                            view.finish_remove(provider, result, window, cx)
                         });
-                    })
-                    .detach();
-            })
-        } else {
-            remove
-        };
+                    });
+                })
+                .detach();
+        });
 
         card = card.child(
             div()
@@ -500,44 +407,38 @@ fn local_cli_card(
     let test_this = this.clone();
     let test_state = std::sync::Arc::clone(&view.state);
     let test = outline_button(
-        p,
         ("key-test", editor.input.entity_id()),
         if editor.testing { "Testing…" } else { "Test" },
         !busy,
-    );
-    let test = if !busy {
-        test.on_click(move |_, window, cx| {
-            let state = std::sync::Arc::clone(&test_state);
-            let weak = test_this.clone();
-            let _ = weak.update(cx, |view, cx| {
-                if let Some(editor) = view.editor_mut(provider) {
-                    editor.testing = true;
-                    editor.status = None;
-                }
-                cx.notify();
-            });
-            let task = cx
-                .background_executor()
-                .spawn(async move { state.host.test_key(provider, "") });
-            window
-                .spawn(cx, async move |cx| {
-                    let result = task.await;
-                    let _ = cx.update(|window, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.finish_test(provider, result, window, cx)
-                        });
+    )
+    .on_click(move |_, window, cx| {
+        let state = std::sync::Arc::clone(&test_state);
+        let weak = test_this.clone();
+        let _ = weak.update(cx, |view, cx| {
+            if let Some(editor) = view.editor_mut(provider) {
+                editor.testing = true;
+                editor.status = None;
+            }
+            cx.notify();
+        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { state.host.test_key(provider, "") });
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = cx.update(|window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.finish_test(provider, result, window, cx)
                     });
-                })
-                .detach();
-        })
-    } else {
-        test
-    };
+                });
+            })
+            .detach();
+    });
 
     let recheck_this = this.clone();
     let recheck_state = std::sync::Arc::clone(&view.state);
-    let recheck = crate::views::pill_button(
-        p,
+    let recheck = pill_button(
         ("key-recheck", editor.input.entity_id()),
         if editor.saving {
             "Rechecking…"
@@ -545,37 +446,34 @@ fn local_cli_card(
             "Recheck"
         },
         true,
-    );
-    let recheck = if !busy {
-        recheck.on_click(move |_, window, cx| {
-            let state = std::sync::Arc::clone(&recheck_state);
-            let weak = recheck_this.clone();
-            let _ = weak.update(cx, |view, cx| {
-                if let Some(editor) = view.editor_mut(provider) {
-                    editor.saving = true;
-                    editor.status = None;
-                }
-                cx.notify();
-            });
-            let task = cx.background_executor().spawn(async move {
-                state.host.reconfigure().map_err(|e| e.to_string())?;
-                state.host.refresh();
-                Ok::<(), String>(())
-            });
-            window
-                .spawn(cx, async move |cx| {
-                    let result = task.await;
-                    let _ = cx.update(|window, cx| {
-                        let _ = weak.update(cx, |view, cx| {
-                            view.finish_recheck(provider, result, window, cx)
-                        });
+    )
+    .disabled(busy)
+    .on_click(move |_, window, cx| {
+        let state = std::sync::Arc::clone(&recheck_state);
+        let weak = recheck_this.clone();
+        let _ = weak.update(cx, |view, cx| {
+            if let Some(editor) = view.editor_mut(provider) {
+                editor.saving = true;
+                editor.status = None;
+            }
+            cx.notify();
+        });
+        let task = cx.background_executor().spawn(async move {
+            state.host.reconfigure().map_err(|e| e.to_string())?;
+            state.host.refresh();
+            Ok::<(), String>(())
+        });
+        window
+            .spawn(cx, async move |cx| {
+                let result = task.await;
+                let _ = cx.update(|window, cx| {
+                    let _ = weak.update(cx, |view, cx| {
+                        view.finish_recheck(provider, result, window, cx)
                     });
-                })
-                .detach();
-        })
-    } else {
-        recheck.opacity(0.55)
-    };
+                });
+            })
+            .detach();
+    });
 
     card.child(
         div()
