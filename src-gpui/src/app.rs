@@ -253,6 +253,9 @@ impl AssetSource for AppAssets {
         match path {
             "icon.png" => Ok(Some(Cow::Borrowed(include_bytes!("../../assets/icon.png")))),
             "tray.png" => Ok(Some(Cow::Borrowed(include_bytes!("../../assets/tray.png")))),
+            "antigravity.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../assets/antigravity.svg"
+            )))),
             _ => AssetSource::load(&gpui_kit::assets::Assets, path),
         }
     }
@@ -264,6 +267,9 @@ impl AssetSource for AppAssets {
         }
         if path.is_empty() || "tray.png".starts_with(path) {
             paths.push("tray.png".into());
+        }
+        if path.is_empty() || "antigravity.svg".starts_with(path) {
+            paths.push("antigravity.svg".into());
         }
         Ok(paths)
     }
