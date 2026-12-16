@@ -82,9 +82,13 @@ impl Error {
                  or add it in the MaxTokens app's Settings — \
                  on Windows: `setx {env_var} <key>`, then open a new terminal."
             ),
-            AuthKind::LocalCli => "no Codex CLI login found. Run `codex login` to sign in with a \
+            AuthKind::LocalCli => match provider {
+                crate::model::Provider::Antigravity => "no Antigravity CLI login found. Run the official `agy` CLI (1.5.22+) and sign in with a Google account; MaxTokens asks `agy usage --json` for quota and never reads your OAuth token."
+                    .to_string(),
+                _ => "no Codex CLI login found. Run `codex login` to sign in with a \
                 ChatGPT account (credentials in ~/.codex/auth.json, or $CODEX_HOME/auth.json)."
-                .to_string(),
+                    .to_string(),
+            },
         };
         Error::NoKey {
             provider: provider.id().to_string(),
@@ -102,10 +106,16 @@ impl Error {
                 "the API key was rejected (HTTP {status}). Check the key: \
                  the {env_var} environment variable, or the key saved in the MaxTokens app."
             ),
-            AuthKind::LocalCli => format!(
-                "the session token was rejected (HTTP {status}). Run a `codex` command or \
-                 `codex login` to refresh your ChatGPT login."
-            ),
+            AuthKind::LocalCli => match provider {
+                crate::model::Provider::Antigravity => format!(
+                    "the Antigravity session was rejected (HTTP {status}). Open Antigravity \
+                     or run `agy` to sign in again."
+                ),
+                _ => format!(
+                    "the session token was rejected (HTTP {status}). Run a `codex` command or \
+                     `codex login` to refresh your ChatGPT login."
+                ),
+            },
         };
         Error::Unauthorized {
             provider: provider.id().to_string(),
@@ -157,6 +167,27 @@ mod tests {
         assert!(msg.contains("saved in the MaxTokens app"), "{msg}");
         let msg = Error::protocol("zai", "odd").to_string();
         assert!(msg.starts_with("zai: unexpected response: odd"), "{msg}");
+    }
+
+    #[test]
+    fn antigravity_messages_point_at_the_local_login_not_a_key_variable() {
+        let msg = Error::no_key(Provider::Antigravity).to_string();
+        assert!(
+            msg.starts_with("antigravity: no Antigravity CLI login found"),
+            "{msg}"
+        );
+        assert!(msg.contains("agy usage --json"), "{msg}");
+        assert!(msg.contains("1.5.22"), "{msg}");
+        assert!(
+            matches!(Error::no_key(Provider::Antigravity), Error::NoKey { .. }),
+            "{msg}"
+        );
+        let msg = Error::unauthorized(Provider::Antigravity, 401).to_string();
+        assert!(msg.starts_with("antigravity: "), "{msg}");
+        assert!(msg.contains("session was rejected"), "{msg}");
+        assert!(msg.contains("HTTP 401"), "{msg}");
+        assert!(msg.contains("agy"), "{msg}");
+        assert!(!msg.contains("environment variable"), "{msg}");
     }
 
     #[test]

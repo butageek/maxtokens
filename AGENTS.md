@@ -9,8 +9,9 @@ direct to `main`, no PRs. Keep it an MVP.
 
 A system-tray app (Rust, GPUI + native Win32) showing how much of each AI
 coding-plan quota is left and when it resets — OpenCode Go, z.ai GLM Coding
-Plan (`api.z.ai`, international only), and OpenAI Codex (ChatGPT
-subscription, via the local Codex CLI login) — in a tray flyout and its
+Plan (`api.z.ai`, international only), OpenAI Codex (ChatGPT subscription, via
+the local Codex CLI login), and Google Antigravity (Antigravity app / `agy`
+CLI login) — in a tray flyout and its
 tooltip, plus a CLI (`maxtokens-cli --json`) with the same data. Windows first;
 macOS/Linux later.
 
@@ -23,8 +24,8 @@ MB, not the WebView2 hundreds.
 | Layer | Where | Rule |
 |---|---|---|
 | Core | `crates/usage-core/src/` | `model.rs` (`Provider`, `QuotaWindow`, `Usage` — the serde JSON is the contract the CLI prints and the UI renders), `provider.rs`, `providers/` (one adapter per service; parsers tested from `fixtures/*.json`), `http.rs` (ureq, `User-Agent: maxtokens/<version>`; `testing::MockHttp`), `keys.rs`, `keystore.rs` (`KeyStore`; env-first `resolve`; `MemoryStore`; `CredentialStore` behind `keyring`), `scheduler.rs` (one thread per provider, last good reading kept). Untouched by the v0.7.0 shell refactor. |
-| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. Env keys, plus the Codex CLI login discovery. |
-| Logic | `crates/maxtokens-logic/src/` | Tauri- and GPUI-free: `host.rs` (keys → scheduler + tooltip/menu strings), `flyout.rs` (state machine, placement maths, gate), `prefs.rs` (`%APPDATA%\MaxTokens\settings.json`), `format.rs` (the ported React formatting helpers), `update.rs` (GitHub check + installer command). All unit-tested on Linux/WSL. |
+| CLI | `crates/usage-cli/` | Binary `maxtokens-cli`: `--json`, `--watch [--interval N]`, `--provider ID`. Exit 0 all answered · 1 a provider failed · 2 nothing configured. Env keys, plus Codex/Antigravity local login discovery. |
+| Logic | `crates/maxtokens-logic/src/` | Tauri- and GPUI-free: `host.rs` (keys → scheduler + tooltip/menu strings), `login.rs` (Windows/WSL login auto-detection), `flyout.rs` (state machine, placement maths, gate), `prefs.rs` (`%APPDATA%\MaxTokens\settings.json`), `format.rs` (the ported React formatting helpers), `update.rs` (GitHub check + installer command). All unit-tested on Linux/WSL. |
 | App | `src-gpui/` | Crate `maxtokens`, binary `maxtokens`. `app.rs` (GPUI boot, `AppState`, 250 ms event/refresh tick), `theme.rs` (Notion paper/matte palettes + component theme), `main.rs` (DPI, release single-instance, `--quit`). `shell/` = native Windows (tray worker, flyout window, watchdog, DWM/monitor helpers, single-instance). `views/` = GPUI flyout and Settings. |
 | UI | `src-gpui/src/views/` | `flyout_window.rs` (surface + tick), `app_bar.rs`, `provider_list.rs` (detailed + compact + drill-in), `empty_state.rs`, `update_prompt.rs`, `settings_window.rs` (Providers / Appearance / About), `key_editor.rs`. shadcn-like look with shared helpers over `gpui-component` (`Button`, `Tag`, `Input`) plus GPUI `div`; tokens in `theme.rs`, no `dark:` pairs. |
 
@@ -68,10 +69,29 @@ Two sources, one order — environment first, then the OS credential store
   **read-only on every poll** — it never redeems the refresh token, never
   calls the OAuth token endpoint and never writes the file (the CLI owns
   rotation; re-reading means its refresh is picked up on the next poll).
-  The settings card just shows **connected** / **not signed in** with
-  **Test** / **Recheck**. `CODEX_API_BASE` overrides the host (else
+  The settings card shows **connected** / **not signed in**, **Test** /
+  **Recheck**, and a **Login location** selector (**Windows** / **WSL**):
+  `maxtokens-logic::login::detect` auto-detects the chosen environment's
+  Codex home (Windows: local `CODEX_HOME`, else `%USERPROFILE%\.codex`; WSL:
+  `wsl.exe -l -q` then each distro's `${CODEX_HOME:-$HOME/.codex}`, preferring
+  one with `auth.json`, mapped to `\\wsl.localhost\<distro>\…`), saves it as
+  `login_paths.codex`, and applies it live via `Host::set_codex_home`.
+  `CODEX_API_BASE` overrides the host (else
   `chatgpt_base_url` in `<codex_home>/config.toml`, else
   `https://chatgpt.com/backend-api`).
+- Google Antigravity likewise has no key variable: MaxTokens **never reads an
+  Antigravity OAuth token or calls Google's quota API itself**. It runs the
+  official Antigravity CLI's `agy usage --json` (CLI 1.5.22+) and parses the
+  reported groups; the official tool owns login, token refresh and request
+  identity. On Windows the login root is `%USERPROFILE%\.gemini` (the app and
+  `agy` share the OS credential entry, checked for presence only; contents are
+  never parsed, logged or sent); if WSL is selected, MaxTokens runs
+  `wsl.exe -d <distro> … agy usage --json` inside the distro. Its settings
+  card has the same **Windows** / **WSL** selector, saving
+  `login_paths.antigravity` (the `.gemini` root). The command maps the Gemini
+  and Claude/GPT groups' 5-hour/weekly `remaining_fraction`s to windows;
+  `ANTIGRAVITY_HOME` overrides the folder and `ANTIGRAVITY_CLI_PATH` the
+  executable.
 
 `usage-core`'s `keyring` feature stays off by default (CLI and Linux gates
 never compile it), on in `src-gpui/Cargo.toml`. Tests use `MemoryStore`;
@@ -173,7 +193,10 @@ and the Releases link.
 (atomic temp-file + rename, `HOME/.config` fallback for a Linux smoke build).
 Schema, all optional on read: `theme` (`system`/`light`/`dark`), `layout`
 (`detailed`/`compact`), `metric` (`left`/`used`), `settings_bounds`
-(`{x,y,width,height}`, logical px, omitted until Settings has been used).
+(`{x,y,width,height}`, logical px, omitted until Settings has been used),
+`login_paths` (`{<provider id>: <detected folder>}`, omitted when empty;
+`codex` and `antigravity`, written by the Windows/WSL login-location
+selector).
 Defaults: `System`, `Detailed`, `Left`. **No Chromium LevelDB / WebView2
 `localStorage` migration** — v0.7.0 starts clean and writes this file.
 
@@ -314,6 +337,13 @@ the official installer is the upgrader**; the app's update action runs it.
   = 5-hour pool, (6,1) = weekly, `CREDIT_LIMIT` is the newer name of the same
   pools, `TIME_LIMIT` (5,1) = monthly MCP/web-search allowance. No plan →
   `success:false, code:500`. Unit table per TokenBar (MIT).
+- Google Antigravity — **official CLI only** (no direct Google API calls or token
+  reads): runs `agy usage --json` (Antigravity CLI 1.5.22+), 90 s timeout,
+  stdin closed, stdout/stderr not echoed (no account data in errors); on
+  Windows with WSL selected, launched as `wsl.exe -d <distro> -e sh -c …` with
+  `CREATE_NO_WINDOW`. Output `command.data.groups[].buckets[]` has `id`,
+  `window` (`5h`/`weekly`), `remaining_fraction`, `reset_time`; top-level
+  `data.buckets` become the `Other` group. Login roots live under `~/.gemini`.
 - OpenAI Codex (ChatGPT subscription; local Codex CLI login, read-only —
   see **Keys**): `GET {base}/wham/usage` when the base contains
   `/backend-api` (default `https://chatgpt.com/backend-api/wham/usage`),

@@ -1,8 +1,8 @@
 //! HTTP transport: a tiny trait so adapters can be tested without a network,
 //! and the real `ureq` implementation behind it.
 //!
-//! Every request carries `User-Agent: maxtokens/<version>` so providers can
-//! tell us apart in their logs.
+//! Every request carries `User-Agent: maxtokens/<version>` unless an adapter
+//! overrides it for a specific provider.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,20 +13,40 @@ use crate::model::Provider;
 /// How long a single request may take, end to end.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// A plain GET request. The key travels in a header, never in the URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// An HTTP request. The key travels in a header, never in the URL.
 /// Deliberately not `Debug`: a printed request would show the Bearer token.
 #[derive(Clone)]
 pub struct Request {
+    pub method: Method,
     pub url: String,
     /// Extra headers (`Authorization`, `Accept`, …).
     pub headers: Vec<(&'static str, String)>,
+    /// POST body, `None` for GET.
+    pub body: Option<String>,
 }
 
 impl Request {
     pub fn get(url: impl Into<String>) -> Request {
         Request {
+            method: Method::Get,
             url: url.into(),
             headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    pub fn post(url: impl Into<String>, body: impl Into<String>) -> Request {
+        Request {
+            method: Method::Post,
+            url: url.into(),
+            headers: Vec::new(),
+            body: Some(body.into()),
         }
     }
 
@@ -58,18 +78,18 @@ impl Response {
 /// A blocking HTTP client. `Arc<dyn Http>` lets several adapters share one
 /// connection pool.
 pub trait Http: Send + Sync {
-    fn get(&self, request: &Request) -> Result<Response>;
+    fn send(&self, request: &Request) -> Result<Response>;
 }
 
 impl<T: Http + ?Sized> Http for Arc<T> {
-    fn get(&self, request: &Request) -> Result<Response> {
-        (**self).get(request)
+    fn send(&self, request: &Request) -> Result<Response> {
+        (**self).send(request)
     }
 }
 
 impl<T: Http + ?Sized> Http for Box<T> {
-    fn get(&self, request: &Request) -> Result<Response> {
-        (**self).get(request)
+    fn send(&self, request: &Request) -> Result<Response> {
+        (**self).send(request)
     }
 }
 
@@ -107,20 +127,33 @@ impl Default for UreqHttp {
 }
 
 impl Http for UreqHttp {
-    fn get(&self, request: &Request) -> Result<Response> {
-        let mut call = self.agent.get(&request.url);
-        for (name, value) in request.headers.iter().map(|(n, v)| (*n, v.as_str())) {
-            call = call.header(name, value);
-        }
+    fn send(&self, request: &Request) -> Result<Response> {
         let transport = |message: String| Error::Transport {
             provider: String::new(),
             url: request.url.clone(),
             message,
         };
-        let mut response = call.call().map_err(|e| match e {
+        let map_error = |e: ureq::Error| match e {
             ureq::Error::Timeout(t) => transport(format!("timed out ({t})")),
             other => transport(other.to_string()),
-        })?;
+        };
+        let mut response = match request.method {
+            Method::Get => {
+                let mut call = self.agent.get(&request.url);
+                for (name, value) in request.headers.iter().map(|(n, v)| (*n, v.as_str())) {
+                    call = call.header(name, value);
+                }
+                call.call().map_err(map_error)?
+            }
+            Method::Post => {
+                let mut call = self.agent.post(&request.url);
+                for (name, value) in request.headers.iter().map(|(n, v)| (*n, v.as_str())) {
+                    call = call.header(name, value);
+                }
+                call.send(request.body.as_deref().unwrap_or(""))
+                    .map_err(map_error)?
+            }
+        };
         let status = response.status().as_u16();
         let body = response
             .body_mut()
@@ -130,10 +163,10 @@ impl Http for UreqHttp {
     }
 }
 
-/// Performs the GET and maps transport errors to the provider. The status is
-/// yours to interpret ([`is_success`], [`status_error`]).
+/// Performs the request and maps transport errors to the provider. The status
+/// is yours to interpret ([`is_success`], [`status_error`]).
 pub fn send(http: &dyn Http, provider: Provider, request: &Request) -> Result<Response> {
-    http.get(request).map_err(|e| with_provider(e, provider))
+    http.send(request).map_err(|e| with_provider(e, provider))
 }
 
 pub fn is_success(status: u16) -> bool {
@@ -170,7 +203,7 @@ pub fn get_json(http: &dyn Http, provider: Provider, request: &Request) -> Resul
 /// the status. Same agent and `User-Agent: maxtokens/<version>` as the rest.
 pub fn get_text(http: &dyn Http, url: &str, accept: &str) -> Result<String> {
     let request = Request::get(url).header("Accept", accept);
-    let response = http.get(&request).map_err(|e| match e {
+    let response = http.send(&request).map_err(|e| match e {
         Error::Transport { message, .. } => {
             Error::Other(format!("request to {url} failed: {message}"))
         }
@@ -234,7 +267,7 @@ pub mod testing {
     }
 
     impl Http for MockHttp {
-        fn get(&self, request: &Request) -> Result<Response> {
+        fn send(&self, request: &Request) -> Result<Response> {
             self.requests.lock().unwrap().push(request.clone());
             self.responses
                 .lock()
@@ -307,11 +340,11 @@ mod tests {
     fn mock_records_requests() {
         let http = MockHttp::ok("{}");
         let req = Request::get("https://example.invalid/").header("Accept", "application/json");
-        http.get(&req).unwrap();
+        http.send(&req).unwrap();
         let seen = http.seen();
         assert_eq!(seen[0].url, "https://example.invalid/");
         assert_eq!(seen[0].headers[0].0, "Accept");
-        assert!(http.get(&req).is_err(), "nothing queued");
+        assert!(http.send(&req).is_err(), "nothing queued");
     }
 
     #[test]
@@ -335,7 +368,7 @@ mod tests {
 
     struct Offline;
     impl Http for Offline {
-        fn get(&self, _request: &Request) -> Result<Response> {
+        fn send(&self, _request: &Request) -> Result<Response> {
             Err(Error::Transport {
                 provider: String::new(),
                 url: "https://example.invalid/latest".into(),

@@ -37,10 +37,19 @@ pub enum Provider {
     /// read read-only from `~/.codex/auth.json`.
     #[serde(rename = "codex")]
     Codex,
+    /// Google Antigravity (Antigravity app / `agy` CLI login), read read-only
+    /// from the OS credential store or `~/.gemini` token files.
+    #[serde(rename = "antigravity")]
+    Antigravity,
 }
 
 impl Provider {
-    pub const ALL: [Provider; 3] = [Provider::OpenCodeGo, Provider::Zai, Provider::Codex];
+    pub const ALL: [Provider; 4] = [
+        Provider::OpenCodeGo,
+        Provider::Zai,
+        Provider::Codex,
+        Provider::Antigravity,
+    ];
 
     /// Stable identifier: the env-var suffix and the JSON `provider` field.
     pub fn id(&self) -> &'static str {
@@ -48,6 +57,7 @@ impl Provider {
             Provider::OpenCodeGo => "opencode-go",
             Provider::Zai => "zai",
             Provider::Codex => "codex",
+            Provider::Antigravity => "antigravity",
         }
     }
 
@@ -57,6 +67,7 @@ impl Provider {
             Provider::OpenCodeGo => "OpenCode Go",
             Provider::Zai => "z.ai GLM Coding Plan",
             Provider::Codex => "OpenAI Codex",
+            Provider::Antigravity => "Google Antigravity",
         }
     }
 
@@ -64,7 +75,7 @@ impl Provider {
     /// a local CLI login read read-only from disk (Codex).
     pub fn auth_kind(&self) -> AuthKind {
         match self {
-            Provider::Codex => AuthKind::LocalCli,
+            Provider::Codex | Provider::Antigravity => AuthKind::LocalCli,
             Provider::OpenCodeGo | Provider::Zai => AuthKind::ApiKey,
         }
     }
@@ -303,8 +314,13 @@ mod tests {
         assert_eq!(" zai\n".parse::<Provider>().unwrap(), Provider::Zai);
         let err = "nope".parse::<Provider>().unwrap_err();
         assert_eq!(err.0, "nope");
-        assert!(err.to_string().contains("opencode-go, zai, codex"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("opencode-go, zai, codex, antigravity"),
+            "{err}"
+        );
         assert_eq!(Provider::Codex.auth_kind(), AuthKind::LocalCli);
+        assert_eq!(Provider::Antigravity.auth_kind(), AuthKind::LocalCli);
         assert_eq!(Provider::Zai.auth_kind(), AuthKind::ApiKey);
         assert_eq!(Provider::OpenCodeGo.auth_kind(), AuthKind::ApiKey);
         // Retired ids deserialize to an error, never to a different provider.

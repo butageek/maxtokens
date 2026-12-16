@@ -17,3 +17,4 @@ its shape, write the new shape here first and make the parser test fail.
 | `codex_usage_full.json` | OpenAI Codex | `additional_rate_limits` (incl. a secondary-only weekly) + `code_review_rate_limit` |
 | `codex_usage_weekly_only.json` | OpenAI Codex | only a weekly `primary_window` (must stay `weekly`, not `five-hour`) |
 | `codex_usage_empty.json` | OpenAI Codex | no usable windows → protocol error |
+| `antigravity_quota.json` | Google Antigravity | Gemini + Claude/GPT groups, each with weekly + 5-hour remaining fractions |

@@ -172,6 +172,30 @@ fn resolve_home_from(
     primary.map(|dir| dir.join(".codex"))
 }
 
+/// The effective Codex home for a manual override from the app's settings:
+/// accepts either the home directory or the `auth.json` path itself; falls
+/// back to [`resolve_home`] when `override_path` is `None`.
+pub fn resolve_home_with_override(override_path: Option<&Path>) -> Option<PathBuf> {
+    override_path
+        .map(normalize_manual_home)
+        .or_else(resolve_home)
+}
+
+fn normalize_manual_home(path: &Path) -> PathBuf {
+    let is_auth_file = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("auth.json"));
+    if is_auth_file {
+        path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Whether `<home>/auth.json` exists (any contents — even an API-key-only or
 /// malformed file counts, so `--provider codex` can surface the exact
 /// diagnostic instead of a bare "not configured").
@@ -981,6 +1005,19 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_home_can_be_the_directory_or_its_auth_json() {
+        let dir = Path::new("custom-codex-home");
+        assert_eq!(
+            resolve_home_with_override(Some(dir)),
+            Some(dir.to_path_buf())
+        );
+        assert_eq!(
+            resolve_home_with_override(Some(&dir.join("auth.json"))),
+            Some(dir.to_path_buf())
+        );
+    }
+
+    #[test]
     fn resolve_home_from_env_then_default_dirs() {
         let resolved = resolve_home_from(
             Some("  /x/.codex  "),
@@ -1367,7 +1404,7 @@ mod tests {
             seen: StdMutex<Vec<String>>,
         }
         impl Http for QueueHttp {
-            fn get(&self, request: &Request) -> Result<crate::http::Response> {
+            fn send(&self, request: &Request) -> Result<crate::http::Response> {
                 let auth = request
                     .headers
                     .iter()

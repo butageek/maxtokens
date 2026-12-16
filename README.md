@@ -4,7 +4,7 @@
 
 MaxTokens is a **pure-Rust Windows tray app** that shows how much of each AI coding-plan quota is left (or used) and when it resets — the 5-hour, weekly, and monthly windows and shared allowance pools — in one glance from its tray flyout or tooltip. It supports **System**, **Light**, and **Dark** themes, **Detailed** and **Compact** flyout layouts, and a **Left / Used** percentage toggle.
 
-The desktop shell is GPUI (`gpui-kit`) plus native Win32 for the tray and flyout: no Tauri, no WebView2, no Node/npm runtime. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`), OpenCode Go, and OpenAI Codex (ChatGPT subscription). Windows first; macOS and Linux are planned, not built.
+The desktop shell is GPUI (`gpui-kit`) plus native Win32 for the tray and flyout: no Tauri, no WebView2, no Node/npm runtime. Providers at launch: z.ai GLM Coding Plan (international site, `api.z.ai`), OpenCode Go, OpenAI Codex (ChatGPT subscription), and Google Antigravity (via the official `agy` CLI). Windows first; macOS and Linux are planned, not built.
 
 ## Status
 
@@ -25,7 +25,7 @@ The flyout is **pre-warmed**: one hidden window is created at startup, sized to 
 
 The gear button — or **Settings** in the tray menu — opens a resizable window with a navigation sidebar (**Providers**, **Appearance**, **About**) that remembers its size and position:
 
-- **Providers:** Manage keys per plan (masked input with show/hide, **Test** with one request without saving, **Save**, **Remove**). Saved keys are stored in Windows Credential Manager (service `maxtokens`), and providers configured via environment variables are marked accordingly (the field disappears because the variable wins). OpenAI Codex has no key field: it reads your Codex CLI login read-only (see below) and its card offers **Test** / **Recheck** instead.
+- **Providers:** Manage keys per plan (masked input with show/hide, **Test** with one request without saving, **Save**, **Remove**). Saved keys are stored in Windows Credential Manager (service `maxtokens`), and providers configured via environment variables are marked accordingly (the field disappears because the variable wins). OpenAI Codex and Google Antigravity have no key field: they use local logins through their official tools (see below), offer **Test** / **Recheck**, and have a **Login location** selector (**Windows** / **WSL**) that auto-detects the login folder for the chosen environment.
 - **Appearance:** Choose **System**, **Light**, or **Dark** theme with live preview swatches (applied immediately to the flyout, Settings and the native Windows title bar), and set the default **Flyout layout** (**Detailed** / **Compact**) and **Quota percentage** (**Left** / **Used**). All display preferences persist in `%APPDATA%\MaxTokens\settings.json` and live-sync between Settings and the flyout.
 - **About:** Current version, **Check for updates**, **Install update**, and a link to GitHub Releases.
 
@@ -61,7 +61,11 @@ Then add your API keys — in the app: open the flyout (hover or left-click the 
 
 ## OpenAI Codex
 
-Codex (ChatGPT Plus/Pro/Business/Team/Enterprise/Go/…) quotas come from the **Codex CLI's own login**, not from a pasted API key: MaxTokens reads `<codex_home>/auth.json` — `$CODEX_HOME/auth.json` when `CODEX_HOME` is set, else `~/.codex/auth.json` — **read-only, on every poll**. It never redeems the refresh token, never calls the OAuth token endpoint and never writes the file, so the CLI's session stays valid and its token refreshes are picked up automatically. Run `codex login` with a ChatGPT account if the card says **not signed in** (an API-key-only Codex CLI login has no subscription quota to show). The usage endpoint is `https://chatgpt.com/backend-api/wham/usage` by default; `CODEX_API_BASE` overrides the host (as does `chatgpt_base_url` in `<codex_home>/config.toml`). The CLI discovers Codex the same way, and `--provider codex` always reports the precise reason when no usable login is present.
+Codex (ChatGPT Plus/Pro/Business/Team/Enterprise/Go/…) quotas come from the **Codex CLI's own login**, not from a pasted API key: MaxTokens reads `<codex_home>/auth.json` — in Settings → Providers → Codex choose **Windows** or **WSL** and MaxTokens auto-detects that environment's config folder (saved as `login_paths.codex` in `settings.json`); without a saved selection it falls back to `$CODEX_HOME` when set, else `~/.codex` — **read-only, on every poll**. Windows detection uses `CODEX_HOME` when it is a local path, then `%USERPROFILE%\.codex`; WSL detection queries `wsl.exe`, prefers a distro with an `auth.json`, and resolves to `\\wsl.localhost\<distro>\home\<user>\.codex`. It never redeems the refresh token, never calls the OAuth token endpoint and never writes the file, so the CLI's session stays valid and its token refreshes are picked up automatically. Run `codex login` with a ChatGPT account if the card says **not signed in** (an API-key-only Codex CLI login has no subscription quota to show). The usage endpoint is `https://chatgpt.com/backend-api/wham/usage` by default; `CODEX_API_BASE` overrides the host (as does `chatgpt_base_url` in `<codex_home>/config.toml`). The CLI discovers Codex the same way, and `--provider codex` always reports the precise reason when no usable login is present.
+
+## Google Antigravity
+
+Antigravity quotas (Gemini Models and Claude/GPT Models, each with weekly and 5-hour remaining fractions) are obtained **only through the official Antigravity CLI**: MaxTokens runs `agy usage --json` (CLI 1.5.22+) and parses its reported groups. MaxTokens never reads an Antigravity OAuth token and never calls Google's quota API itself — the official CLI owns login, token refresh and its request identity, and its output is used read-only. In Settings → Providers → Antigravity choose **Windows** or **WSL**: Windows detects `%USERPROFILE%\.gemini` and runs `agy` on Windows (the app/CLI login is shared); WSL queries `wsl.exe`, prefers a distro with an Antigravity login, and resolves `~/.gemini` to `\\wsl.localhost\<distro>\home\<user>\.gemini`, running `agy usage --json` inside that distro. If Antigravity is signed in only in the Windows desktop app, install the Antigravity CLI (`agy`, which shares that login) or use the WSL CLI. `ANTIGRAVITY_HOME` overrides the login folder; `ANTIGRAVITY_CLI_PATH` overrides the `agy` executable.
 
 ## Design notes
 
@@ -96,7 +100,7 @@ python tools/check_dll_imports.py target/release/maxtokens.exe
 
 The debug-profile Windows cross-check works on WSL. A **release** cross-build from Linux does not: GPUI's D3D11 backend compiles its HLSL with `fxc.exe` from the Windows SDK in release mode (and in debug mode on Windows), so the MSVC build and the smoke test must run on Windows. CI does exactly that.
 
-Providers: `opencode-go`, `zai` (api.z.ai; `ZAI_API_BASE` overrides the host), `codex` (Codex CLI login in `~/.codex/auth.json` or `$CODEX_HOME`, read-only; `CODEX_API_BASE` overrides the host). Keys come from the app's settings (Windows Credential Manager) or from the `OPENCODE_GO_API_KEY` / `ZAI_API_KEY` environment variables; the CLI reads the environment for keys and discovers Codex from the local login.
+Providers: `opencode-go`, `zai` (api.z.ai; `ZAI_API_BASE` overrides the host), `codex` (Codex CLI login in `~/.codex/auth.json` or `$CODEX_HOME`, read-only; `CODEX_API_BASE` overrides the host), `antigravity` (official `agy usage --json`, CLI 1.5.22+, login in `~/.gemini`; `ANTIGRAVITY_HOME` / `ANTIGRAVITY_CLI_PATH` overrides). Keys come from the app's settings (Windows Credential Manager) or from the `OPENCODE_GO_API_KEY` / `ZAI_API_KEY` environment variables; the CLI reads the environment for keys and discovers local logins from the local machine.
 
 ## License
 

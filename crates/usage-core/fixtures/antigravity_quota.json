@@ -1,0 +1,52 @@
+{
+  "status": "SUCCESS",
+  "command": {
+    "name": "usage",
+    "data": {
+      "description": "Within each group, models share a weekly limit and a 5-hour limit.",
+      "groups": [
+        {
+          "name": "Gemini Models",
+          "description": "Models within this group: Gemini 4 Neon, Gemini 4 Carbon",
+          "buckets": [
+            {
+              "id": "gemini-weekly",
+              "name": "Weekly Limit Remaining",
+              "window": "weekly",
+              "reset_time": "2026-12-20T04:26:32Z",
+              "remaining_fraction": 0.6,
+              "description": "You have used some of your weekly limit."
+            },
+            {
+              "id": "gemini-5h",
+              "name": "Five Hour Limit Remaining",
+              "window": "5h",
+              "reset_time": "2026-12-16T21:25:56Z",
+              "remaining_fraction": 0.25,
+              "description": "You have used some of your 5-hour limit."
+            }
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "description": "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5",
+          "buckets": [
+            {
+              "id": "3p-weekly",
+              "name": "Weekly Limit Remaining",
+              "window": "weekly",
+              "remaining_fraction": 1
+            },
+            {
+              "id": "3p-5h",
+              "name": "Five Hour Limit Remaining",
+              "window": "5h",
+              "remaining_fraction": 1
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "response": "Gemini Models\tWeekly Limit Remaining\t60%\t2026-12-20T04:26:32Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-16T21:25:56Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t\n"
+}

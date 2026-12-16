@@ -14,6 +14,7 @@ use gpui_kit::component::{Disableable, Selectable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::flyout::Rect;
+use maxtokens_logic::login::LoginEnv;
 use maxtokens_logic::prefs::{
     resolve_settings_bounds, Bounds as SavedBounds, Layout, Metric, Theme, SETTINGS_MIN,
 };
@@ -26,8 +27,8 @@ use crate::shell;
 use crate::theme::{self, Palette};
 use crate::views::key_editor::{self, KeyEditor};
 use crate::views::{
-    icon_button, message_bar, pill_button, segmented, semibold, text, BarTone, SegmentStyle,
-    ICON_CLOSE, ICON_EXTERNAL,
+    icon_button, local_cli_name, local_cli_signin_hint, message_bar, pill_button, segmented,
+    semibold, text, BarTone, SegmentStyle, ICON_CLOSE, ICON_EXTERNAL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,13 +211,52 @@ impl SettingsView {
             .keys()
             .into_iter()
             .any(|info| info.provider == provider && info.local_ready);
+        let name = local_cli_name(provider);
         let status = match result {
-            Ok(()) if connected => Ok("Connected — Codex CLI login found.".into()),
-            Ok(()) => Err("Still not signed in — run `codex login`, then Recheck.".into()),
+            Ok(()) if connected => Ok(format!("Connected — {name} login found.")),
+            Ok(()) => Err(format!(
+                "Still not signed in — {}. Then Recheck.",
+                local_cli_signin_hint(provider)
+            )),
             Err(error) => Err(error),
         };
         if let Some(editor) = self.editor_mut(provider) {
             editor.saving = false;
+            editor.status = Some(status);
+        }
+        cx.notify();
+    }
+
+    /// After auto-detecting a local-CLI login location: the host has been
+    /// rebuilt against the detected home, so refresh the badge and report
+    /// whether a usable login is there now.
+    pub(crate) fn finish_detect(
+        &mut self,
+        provider: Provider,
+        env: LoginEnv,
+        result: Result<(), String>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.refresh_keys();
+        self.state.host.refresh();
+        let connected = self
+            .state
+            .keys()
+            .into_iter()
+            .any(|info| info.provider == provider && info.local_ready);
+        let label = env.label();
+        let name = local_cli_name(provider);
+        let status = match result {
+            Ok(()) if connected => Ok(format!("{label} — {name} login found.")),
+            Ok(()) => Err(format!(
+                "{label} — no {name} login found there. {} then Recheck.",
+                local_cli_signin_hint(provider)
+            )),
+            Err(error) => Err(format!("{label}: {error}")),
+        };
+        if let Some(editor) = self.editor_mut(provider) {
+            editor.detecting = false;
             editor.status = Some(status);
         }
         cx.notify();
@@ -577,7 +617,7 @@ impl SettingsView {
             .child(section_title(
                 p,
                 "Providers",
-                "API keys are kept in Windows Credential Manager; environment variables always win. Codex reads your Codex CLI login read-only.",
+                "API keys are kept in Windows Credential Manager; environment variables always win. Codex and Antigravity read your local login read-only.",
             ));
         if let Some(error) = self.state.keys_error() {
             page = page.child(message_bar(
@@ -602,7 +642,7 @@ impl SettingsView {
             }
         }
         page.child(text(
-            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling. For Codex, Test and Recheck use your local Codex CLI login — nothing is pasted or saved.",
+            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling. For Codex and Antigravity, the login location is auto-detected from the chosen Windows or WSL environment; nothing is pasted, refreshed or rewritten.",
             10.5,
             p.text_tertiary,
         ))

@@ -38,7 +38,7 @@ pub fn read(opts: ReadOptions) -> i32 {
             .filter_map(|p| keys::key_var(*p))
             .collect();
         eprintln!(
-            "maxtokens-cli: no providers configured. Set an API key — {} (Windows: `setx <VAR> <key>`, then open a new terminal) — or sign in with the Codex CLI (`codex login`; credentials in ~/.codex/auth.json or $CODEX_HOME/auth.json).",
+            "maxtokens-cli: no providers configured. Set an API key — {} (Windows: `setx <VAR> <key>`, then open a new terminal) — or sign in locally: Codex CLI (`codex login`; ~/.codex/auth.json or $CODEX_HOME) or Antigravity (`agy usage --json`, CLI 1.5.22+).",
             vars.join(", ")
         );
         return EXIT_USAGE;

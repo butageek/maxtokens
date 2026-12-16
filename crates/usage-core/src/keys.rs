@@ -6,6 +6,7 @@
 //! | `opencode-go` | `OPENCODE_GO_API_KEY` | — |
 //! | `zai` (api.z.ai) | `ZAI_API_KEY` | `ZAI_API_BASE` |
 //! | `codex` | — (Codex CLI login in `~/.codex/auth.json`) | `CODEX_API_BASE` |
+//! | `antigravity` | — (official `agy usage --json`; login in `~/.gemini`) | — |
 //!
 //! The CLI reads the environment only. The tray app also offers a settings
 //! view that saves keys in the OS credential store ([`crate::keystore`]); an
@@ -17,13 +18,13 @@
 use crate::model::Provider;
 
 /// Environment variable holding the provider's API key. `None` for
-/// providers authenticated by a local CLI login (Codex): there is no key
-/// variable to set.
+/// providers authenticated by a local login (Codex, Antigravity): there is
+/// no key variable to set.
 pub fn key_var(provider: Provider) -> Option<&'static str> {
     match provider {
         Provider::OpenCodeGo => Some("OPENCODE_GO_API_KEY"),
         Provider::Zai => Some("ZAI_API_KEY"),
-        Provider::Codex => None,
+        Provider::Codex | Provider::Antigravity => None,
     }
 }
 
@@ -61,6 +62,9 @@ pub fn key_source(provider: Provider) -> &'static str {
         Provider::Codex => {
             "Codex CLI (`codex login` → ~/.codex/auth.json, or $CODEX_HOME/auth.json)"
         }
+        Provider::Antigravity => {
+            "Antigravity CLI (`agy usage --json`, 1.5.22+) — the login lives in ~/.gemini"
+        }
     }
 }
 
@@ -73,7 +77,7 @@ mod tests {
         let vars: Vec<Option<&str>> = Provider::ALL.iter().map(|p| key_var(*p)).collect();
         assert_eq!(
             vars,
-            [Some("OPENCODE_GO_API_KEY"), Some("ZAI_API_KEY"), None]
+            [Some("OPENCODE_GO_API_KEY"), Some("ZAI_API_KEY"), None, None]
         );
         for p in [Provider::OpenCodeGo, Provider::Zai] {
             assert!(key_source(p).contains("API keys"), "{}", key_source(p));
@@ -81,9 +85,16 @@ mod tests {
         // Codex has no key variable: its login comes from the Codex CLI.
         assert!(key_source(Provider::Codex).contains("codex login"));
         assert!(key_source(Provider::Codex).contains("CODEX_HOME"));
+        assert!(key_source(Provider::Antigravity).contains("Antigravity"));
         assert_eq!(from_env(Provider::Codex), None);
+        assert_eq!(from_env(Provider::Antigravity), None);
         assert_eq!(base_url_var(Provider::Zai), Some("ZAI_API_BASE"));
         assert_eq!(base_url_var(Provider::Codex), Some("CODEX_API_BASE"));
+        assert_eq!(
+            base_url_var(Provider::Antigravity),
+            None,
+            "Antigravity quota comes only from the official CLI"
+        );
         assert_eq!(base_url_var(Provider::OpenCodeGo), None);
     }
 }

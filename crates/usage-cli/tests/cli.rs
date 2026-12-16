@@ -4,17 +4,27 @@
 use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_maxtokens-cli");
-const KEY_VARS: [&str; 4] = [
+const KEY_VARS: [&str; 5] = [
     "OPENCODE_GO_API_KEY",
     "ZAI_API_KEY",
     "ZAI_API_BASE",
     "CODEX_API_BASE",
+    "ANTIGRAVITY_HOME",
 ];
 
 /// A Codex home that does not exist, so tests never read the developer's
 /// real `~/.codex/auth.json`.
 fn no_codex_home() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("maxtokens-cli-no-codex-{}", std::process::id()))
+}
+
+/// An Antigravity home that does not exist, so tests never read the
+/// developer's real `~/.gemini` login.
+fn no_antigravity_home() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "maxtokens-cli-no-antigravity-{}",
+        std::process::id()
+    ))
 }
 
 fn run(args: &[&str]) -> Output {
@@ -27,6 +37,7 @@ fn run_with_env(args: &[&str], envs: &[(&str, &str)]) -> Output {
         cmd.env_remove(var);
     }
     cmd.env("CODEX_HOME", no_codex_home());
+    cmd.env("ANTIGRAVITY_HOME", no_antigravity_home());
     for (name, value) in envs {
         cmd.env(name, value);
     }
@@ -52,7 +63,10 @@ fn help_explains_the_keys_and_the_flags() {
         "ZAI_API_BASE",
         "CODEX_HOME",
         "CODEX_API_BASE",
+        "ANTIGRAVITY_HOME",
+        "1.5.22",
         "codex",
+        "antigravity",
         "--json",
         "--watch",
         "--interval",
@@ -155,6 +169,22 @@ fn codex_without_a_login_is_a_json_error_with_the_fix() {
     assert!(err.contains("codex login"), "{err}");
     assert!(err.contains("CODEX_HOME"), "{err}");
     assert!(err.contains("auth.json"), "{err}");
+}
+
+#[test]
+fn antigravity_without_a_login_is_a_json_error_with_the_fix() {
+    let out = run(&["--json", "--provider", "antigravity"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    let readings: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("bad JSON ({e}): {text}"));
+    assert_eq!(readings.as_array().unwrap().len(), 1);
+    let u = &readings[0];
+    assert_eq!(u["provider"], "antigravity");
+    assert_eq!(u["windows"], serde_json::json!([]));
+    let err = u["error"].as_str().unwrap();
+    assert!(err.contains("no Antigravity CLI login found"), "{err}");
+    assert!(err.contains("agy usage --json"), "{err}");
 }
 
 #[test]

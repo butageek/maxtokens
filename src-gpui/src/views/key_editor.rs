@@ -12,11 +12,15 @@ use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use maxtokens_logic::format;
+use maxtokens_logic::login::{self, LoginEnv};
 use usage_core::keystore::{self, KeyInfo};
 use usage_core::model::{AuthKind, Provider};
 
 use crate::theme::Palette;
-use crate::views::{message_bar, pill_button, tag, text, BarTone};
+use crate::views::{
+    local_cli_credential_file, local_cli_location_name, local_cli_name, local_cli_signin_hint,
+    message_bar, pill_button, segmented, tag, text, BarTone, SegmentStyle,
+};
 
 use super::settings_window::SettingsView;
 
@@ -25,6 +29,7 @@ pub struct KeyEditor {
     pub input: Entity<InputState>,
     pub testing: bool,
     pub saving: bool,
+    pub detecting: bool,
     pub status: Option<Result<String, String>>,
     _input_sub: Subscription,
 }
@@ -56,6 +61,7 @@ impl KeyEditor {
             input,
             testing: false,
             saving: false,
+            detecting: false,
             status: None,
             _input_sub: input_sub,
         }
@@ -137,11 +143,30 @@ pub fn render(
     let hint = info
         .map(|info| info.hint)
         .unwrap_or_else(|| usage_core::keys::key_source(provider));
+    let saved_login_path = if auth_kind == AuthKind::LocalCli {
+        view.state
+            .prefs()
+            .login_path(provider.id())
+            .map(|path| path.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let effective_login_path = if auth_kind == AuthKind::LocalCli {
+        view.state
+            .host
+            .login_home(provider)
+            .map(|path| path.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let selected_env = saved_login_path
+        .as_deref()
+        .or(effective_login_path.as_deref())
+        .map(LoginEnv::from_path);
     let subtitle = if auth_kind == AuthKind::LocalCli {
-        if codex_home_from_env() {
-            "$CODEX_HOME/auth.json · Codex CLI (read-only)".to_string()
-        } else {
-            "~/.codex/auth.json · Codex CLI (read-only)".to_string()
+        match selected_env {
+            Some(env) => format!("{} · {} (read-only)", env.label(), local_cli_name(provider)),
+            None => format!("{} (read-only)", local_cli_name(provider)),
         }
     } else {
         format!(
@@ -202,7 +227,15 @@ pub fn render(
         .child(header);
 
     if auth_kind == AuthKind::LocalCli {
-        card = local_cli_card(card, editor, p, this.clone(), view);
+        card = local_cli_card(
+            card,
+            editor,
+            p,
+            this.clone(),
+            view,
+            selected_env,
+            effective_login_path,
+        );
     } else if from_env {
         card = card.child(message_bar(
             p,
@@ -382,27 +415,118 @@ pub fn render(
     card
 }
 
-/// Whether `CODEX_HOME` points the Codex CLI (and this card's subtitle) at a
-/// non-default home.
-fn codex_home_from_env() -> bool {
-    std::env::var("CODEX_HOME")
-        .map(|value| !value.trim().is_empty())
-        .unwrap_or(false)
+fn begin_detect(
+    provider: Provider,
+    env: LoginEnv,
+    state: std::sync::Arc<crate::app::AppState>,
+    weak: WeakEntity<SettingsView>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let _ = weak.update(cx, |view, cx| {
+        if let Some(editor) = view.editor_mut(provider) {
+            editor.detecting = true;
+            editor.status = None;
+        }
+        cx.notify();
+    });
+    let task = cx.background_executor().spawn(async move {
+        let result = login::detect(provider, env).and_then(|path| {
+            let path = path.to_string_lossy().into_owned();
+            state.set_login_path(provider, Some(&path))
+        });
+        (env, result)
+    });
+    window
+        .spawn(cx, async move |cx| {
+            let (env, result) = task.await;
+            let _ = cx.update(|window, cx| {
+                let _ = weak.update(cx, |view, cx| {
+                    view.finish_detect(provider, env, result, window, cx)
+                });
+            });
+        })
+        .detach();
 }
 
-/// The body of a local-CLI provider's card (Codex): no input field — the
-/// credential is the Codex CLI's `auth.json`, read read-only. **Test**
-/// fetches the quota once through that login; **Recheck** re-reads it after
-/// reconfiguring the host (e.g. right after `codex login`).
+/// The body of a local-CLI provider's card (Codex / Antigravity): the login
+/// is read read-only from the selected environment's folder. **Test** fetches
+/// the quota once through that login; **Recheck** re-reads it after
+/// reconfiguring the host (e.g. right after signing in again).
 fn local_cli_card(
-    card: Div,
+    mut card: Div,
     editor: &KeyEditor,
     p: &Palette,
     this: WeakEntity<SettingsView>,
     view: &SettingsView,
+    selected_env: Option<LoginEnv>,
+    effective_path: Option<String>,
 ) -> Div {
     let provider = editor.provider;
-    let busy = editor.testing || editor.saving;
+    let busy = editor.testing || editor.saving || editor.detecting;
+
+    let selector_this = this.clone();
+    let selector_state = std::sync::Arc::clone(&view.state);
+    let selector_id = match provider {
+        Provider::Antigravity => "antigravity-login-env",
+        _ => "codex-login-env",
+    };
+    let selector = segmented(
+        p,
+        selector_id,
+        &[
+            (
+                LoginEnv::Windows.label(),
+                selected_env == Some(LoginEnv::Windows),
+            ),
+            (LoginEnv::Wsl.label(), selected_env == Some(LoginEnv::Wsl)),
+        ],
+        SegmentStyle::STANDARD,
+        move |index, window, cx| {
+            if busy {
+                return;
+            }
+            let env = if index == 0 {
+                LoginEnv::Windows
+            } else {
+                LoginEnv::Wsl
+            };
+            begin_detect(
+                provider,
+                env,
+                std::sync::Arc::clone(&selector_state),
+                selector_this.clone(),
+                window,
+                cx,
+            );
+        },
+    );
+    let location = if editor.detecting {
+        format!("Detecting {}…", local_cli_location_name(provider))
+    } else {
+        match (selected_env, effective_path.as_deref()) {
+            (Some(env), Some(path)) => format!("Using {}: {path}", env.label()),
+            (_, Some(path)) => format!("Using: {path}"),
+            _ => format!("No {} detected.", local_cli_location_name(provider)),
+        }
+    };
+    card = card.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(text("Login location", 10.5, p.text_secondary))
+            .child(selector)
+            .child(text(location, 10.5, p.text_tertiary))
+            .child(text(
+                format!(
+                    "Choose Windows or WSL; MaxTokens detects that environment's {} automatically.",
+                    local_cli_location_name(provider)
+                ),
+                10.0,
+                p.text_tertiary,
+            )),
+    );
 
     let test_this = this.clone();
     let test_state = std::sync::Arc::clone(&view.state);
@@ -484,13 +608,20 @@ fn local_cli_card(
             .child(recheck)
             .child(div().flex_1())
             .child(text(
-                "Read-only: MaxTokens never refreshes or rewrites auth.json.",
+                format!(
+                    "Read-only: MaxTokens never refreshes or rewrites {}.",
+                    local_cli_credential_file(provider)
+                ),
                 10.0,
                 p.text_tertiary,
             )),
     )
     .child(text(
-        "Uses your Codex CLI login. Run `codex login` if you are not signed in, then Recheck.",
+        format!(
+            "Uses your {} login (read-only). {} if you are not signed in, then Recheck.",
+            local_cli_name(provider),
+            local_cli_signin_hint(provider)
+        ),
         10.5,
         p.text_tertiary,
     ))

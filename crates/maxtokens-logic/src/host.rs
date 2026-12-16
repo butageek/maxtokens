@@ -3,14 +3,15 @@
 //! the strings the tray shows. No Tauri or GPUI types here, so it is
 //! unit-tested on every host that can build the workspace.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use usage_core::http::{Http, UreqHttp};
 use usage_core::keystore::{self, KeyStore};
 use usage_core::model::{AuthKind, Provider, Usage};
-use usage_core::providers::{build_jobs_with_codex_home, build_provider, codex, Job};
+use usage_core::providers::{antigravity, build_jobs_with_local_homes, build_provider, codex, Job};
 use usage_core::scheduler::Scheduler;
 use usage_core::{keys, Error, Result};
 
@@ -31,37 +32,65 @@ pub struct Host {
     /// Why providers could not be polled at all (the HTTP agent failed to
     /// build). Shown in the tray/window instead of crashing at startup.
     pub startup_error: Option<String>,
-    /// The Codex CLI home (`auth.json` lives here), resolved at startup.
-    /// `None` in tests built over [`Host::with_http`], so they never touch
-    /// the development machine's real Codex login.
-    codex_home: Option<PathBuf>,
+    /// Per-provider local-CLI login roots (Codex `~/.codex`, Antigravity
+    /// `~/.gemini`), resolved at startup or replaced by a manual
+    /// login-location preference. Empty in tests built over [`Host::with_http`],
+    /// so they never touch the development machine's real logins.
+    login_homes: Mutex<HashMap<Provider, PathBuf>>,
+}
+
+fn default_login_homes() -> HashMap<Provider, PathBuf> {
+    let mut homes = HashMap::new();
+    if let Some(home) = codex::resolve_home() {
+        homes.insert(Provider::Codex, home);
+    }
+    if let Some(home) = antigravity::resolve_home() {
+        homes.insert(Provider::Antigravity, home);
+    }
+    homes
 }
 
 impl Host {
     /// Starts polling; never fails — a startup problem becomes
     /// `startup_error` and an empty scheduler.
     pub fn start(keys: Arc<dyn KeyStore>) -> Host {
-        match Host::try_start(keys) {
+        Host::start_with_login_homes(keys, default_login_homes())
+    }
+
+    /// [`Host::start`] with explicit local-CLI login roots (the app's
+    /// resolved prefs overrides or defaults).
+    pub fn start_with_login_homes(
+        keys: Arc<dyn KeyStore>,
+        login_homes: HashMap<Provider, PathBuf>,
+    ) -> Host {
+        match Host::try_start_with_login_homes(keys, login_homes) {
             Ok(host) => host,
             Err(e) => Host {
                 keys: Arc::new(keystore::MemoryStore::new()),
                 http: None,
                 scheduler: Mutex::new(Scheduler::start(Vec::new()).expect("no jobs")),
                 startup_error: Some(e.to_string()),
-                codex_home: None,
+                login_homes: Mutex::new(HashMap::new()),
             },
         }
     }
 
     pub fn try_start(keys: Arc<dyn KeyStore>) -> Result<Host> {
-        Host::with_http_and_codex_home(UreqHttp::shared()?, keys, codex::resolve_home())
+        Host::try_start_with_login_homes(keys, default_login_homes())
+    }
+
+    pub fn try_start_with_login_homes(
+        keys: Arc<dyn KeyStore>,
+        login_homes: HashMap<Provider, PathBuf>,
+    ) -> Result<Host> {
+        Host::with_http_and_login_homes(UreqHttp::shared()?, keys, login_homes)
     }
 
     /// Over an injected transport (tests): the real agent, or a fake. No
-    /// Codex home is configured, so Codex is never polled — unit tests must
-    /// not touch the host machine's `~/.codex/auth.json`.
+    /// local logins are configured, so unit tests never touch the development
+    /// machine's real `~/.codex` or `~/.gemini`.
     pub fn with_http(http: Arc<dyn Http>, keys: Arc<dyn KeyStore>) -> Result<Host> {
-        Host::with_http_and_codex_home(http, keys, None)
+        Host::with_http_and_login_homes(http, keys, HashMap::new())
     }
 
     /// [`Host::with_http`] with an explicit Codex home (tests point this at
@@ -71,20 +100,41 @@ impl Host {
         keys: Arc<dyn KeyStore>,
         codex_home: Option<PathBuf>,
     ) -> Result<Host> {
-        let scheduler =
-            Scheduler::start(jobs(http.clone(), keys.as_ref(), codex_home.as_deref())?)?;
+        let mut homes = HashMap::new();
+        if let Some(home) = codex_home {
+            homes.insert(Provider::Codex, home);
+        }
+        Host::with_http_and_login_homes(http, keys, homes)
+    }
+
+    /// [`Host::with_http`] with explicit local-CLI login roots.
+    pub fn with_http_and_login_homes(
+        http: Arc<dyn Http>,
+        keys: Arc<dyn KeyStore>,
+        login_homes: HashMap<Provider, PathBuf>,
+    ) -> Result<Host> {
+        let scheduler = Scheduler::start(jobs(http.clone(), keys.as_ref(), &login_homes)?)?;
         Ok(Host {
             keys,
             http: Some(http),
             scheduler: Mutex::new(scheduler),
             startup_error: None,
-            codex_home,
+            login_homes: Mutex::new(login_homes),
         })
     }
 
+    /// The login root this host discovers `provider`'s local login in, if any.
+    pub fn login_home(&self, provider: Provider) -> Option<PathBuf> {
+        self.login_homes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&provider)
+            .cloned()
+    }
+
     /// The Codex home this host discovers the CLI login in, if any.
-    pub fn codex_home(&self) -> Option<&Path> {
-        self.codex_home.as_deref()
+    pub fn codex_home(&self) -> Option<PathBuf> {
+        self.login_home(Provider::Codex)
     }
 
     pub fn keys(&self) -> &dyn KeyStore {
@@ -98,10 +148,46 @@ impl Host {
             .http
             .clone()
             .ok_or_else(|| Error::Other("the HTTP agent is unavailable".into()))?;
-        let scheduler =
-            Scheduler::start(jobs(http, self.keys.as_ref(), self.codex_home.as_deref())?)?;
+        let homes = self
+            .login_homes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let scheduler = Scheduler::start(jobs(http, self.keys.as_ref(), &homes)?)?;
         *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = scheduler;
         Ok(())
+    }
+
+    /// Replaces one local-CLI provider's login root and rebuilds the polling
+    /// jobs. On failure the old homes and scheduler stay.
+    pub fn set_login_home(&self, provider: Provider, home: Option<PathBuf>) -> Result<()> {
+        let http = self
+            .http
+            .clone()
+            .ok_or_else(|| Error::Other("the HTTP agent is unavailable".into()))?;
+        let mut homes = self
+            .login_homes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        match home {
+            Some(home) => {
+                homes.insert(provider, home);
+            }
+            None => {
+                homes.remove(&provider);
+            }
+        }
+        let scheduler = Scheduler::start(jobs(http, self.keys.as_ref(), &homes)?)?;
+        *self.login_homes.lock().unwrap_or_else(|e| e.into_inner()) = homes;
+        *self.scheduler.lock().unwrap_or_else(|e| e.into_inner()) = scheduler;
+        Ok(())
+    }
+
+    /// Replaces the Codex home used for local-login discovery and rebuilds
+    /// the polling jobs.
+    pub fn set_codex_home(&self, codex_home: Option<PathBuf>) -> Result<()> {
+        self.set_login_home(Provider::Codex, codex_home)
     }
 
     pub fn readings(&self) -> Vec<Usage> {
@@ -136,12 +222,11 @@ impl Host {
             .http
             .clone()
             .ok_or_else(|| Error::Other("the HTTP agent is unavailable".into()))?;
-        // Codex has no key to paste: test the local CLI login instead,
-        // re-reading `auth.json` exactly as the poller does.
+        // Local-CLI providers have no key to paste: test the local login
+        // instead, re-reading its credential exactly as the poller does.
         if provider.auth_kind() == AuthKind::LocalCli {
             let home = self
-                .codex_home
-                .clone()
+                .login_home(provider)
                 .ok_or_else(|| Error::no_key(provider))?;
             let base_url = keys::base_url_from_env(provider);
             let adapter = build_provider(
@@ -172,11 +257,15 @@ impl Host {
 }
 
 /// One job per provider that has a key (environment first, then the store),
-/// plus Codex when `codex_home` holds a usable CLI login. A store that
-/// cannot be read is reported on stderr and treated as empty: the settings
-/// view shows the reason too.
-fn jobs(http: Arc<dyn Http>, keys: &dyn KeyStore, codex_home: Option<&Path>) -> Result<Vec<Job>> {
-    build_jobs_with_codex_home(
+/// plus local-CLI providers whose configured login home holds a usable login.
+/// A store that cannot be read is reported on stderr and treated as empty:
+/// the settings view shows the reason too.
+fn jobs(
+    http: Arc<dyn Http>,
+    keys: &dyn KeyStore,
+    login_homes: &HashMap<Provider, PathBuf>,
+) -> Result<Vec<Job>> {
+    build_jobs_with_local_homes(
         http,
         None,
         |p| {
@@ -192,7 +281,7 @@ fn jobs(http: Arc<dyn Http>, keys: &dyn KeyStore, codex_home: Option<&Path>) -> 
                 }
             }
         },
-        codex_home,
+        |p| login_homes.get(&p).cloned(),
     )
 }
 
@@ -220,7 +309,9 @@ pub fn tooltip(readings: &[Usage], startup_error: Option<&str>) -> String {
 fn provider_headline(u: &Usage) -> String {
     if u.windows.is_empty() {
         let reason = match &u.error {
-            Some(e) if e.contains("no Codex CLI login") => "not signed in".to_string(),
+            Some(e) if e.contains("no Codex CLI login") || e.contains("no Antigravity") => {
+                "not signed in".to_string()
+            }
             Some(e) if e.contains("no API key set") => "no key".to_string(),
             Some(_) => "error".to_string(),
             None => "waiting…".to_string(),
@@ -243,6 +334,7 @@ fn short_name(u: &Usage) -> &str {
     match u.provider_id() {
         "zai" => "z.ai",
         "codex" => "Codex",
+        "antigravity" => "Antigravity",
         other => other,
     }
 }
@@ -464,7 +556,7 @@ mod tests {
     }
 
     impl Http for FakeHttp {
-        fn get(
+        fn send(
             &self,
             request: &usage_core::http::Request,
         ) -> usage_core::Result<usage_core::http::Response> {
@@ -636,7 +728,7 @@ mod tests {
             Some(home.0.clone()),
         )
         .unwrap();
-        assert_eq!(host.codex_home(), Some(home.0.as_path()));
+        assert_eq!(host.codex_home(), Some(home.0.clone()));
         assert!(
             host.wait_first_round(Duration::from_secs(5)),
             "Codex is polled right away"
@@ -657,6 +749,31 @@ mod tests {
     }
 
     #[test]
+    fn setting_a_codex_home_rebuilds_the_jobs() {
+        // Start without Codex (no home), then point at a synthetic login:
+        // Codex appears in the readings without restarting the host.
+        let http = codex_fake_http();
+        let host = Host::with_http(http.clone(), Arc::new(MemoryStore::new())).unwrap();
+        assert!(host.readings().is_empty());
+        let home = TempCodexHome::with_auth(
+            r#"{"tokens":{"access_token":"good","account_id":"acct-synthetic"}}"#,
+        );
+        host.set_codex_home(Some(home.0.clone())).unwrap();
+        assert_eq!(host.codex_home(), Some(home.0.clone()));
+        assert!(
+            host.wait_first_round(Duration::from_secs(5)),
+            "Codex is polled after the home is set"
+        );
+        let readings = host.readings();
+        assert_eq!(readings.len(), 1, "{readings:?}");
+        assert_eq!(readings[0].provider_id(), "codex");
+        assert!(readings[0].error.is_none(), "{:?}", readings[0].error);
+        // Clearing the home removes Codex again.
+        host.set_codex_home(None).unwrap();
+        assert!(host.readings().is_empty(), "{:?}", host.readings());
+    }
+
+    #[test]
     fn a_host_without_a_codex_home_never_discovers_one() {
         // `with_http` configures no Codex home, so even on a machine with a
         // real `~/.codex/auth.json` these tests stay hermetic.
@@ -674,5 +791,12 @@ mod tests {
         let mut u = Usage::empty(Provider::Codex, Duration::from_secs(60));
         u.error = Some("codex: no Codex CLI login found. Run `codex login` …".into());
         assert_eq!(provider_headline(&u), "Codex not signed in");
+    }
+
+    #[test]
+    fn provider_headline_names_a_missing_antigravity_login() {
+        let mut u = Usage::empty(Provider::Antigravity, Duration::from_secs(60));
+        u.error = Some("antigravity: no Antigravity CLI login found. Run `agy` …".into());
+        assert_eq!(provider_headline(&u), "Antigravity not signed in");
     }
 }

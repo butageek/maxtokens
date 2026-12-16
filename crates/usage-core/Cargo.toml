@@ -19,7 +19,11 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # environment only, and the Linux gates never compile a secret-service stack.
 # The tray app enables it (`src-tauri/Cargo.toml`).
 keyring = { version = "4", default-features = false, features = ["v1"], optional = true }
+# Lets Antigravity check whether the Windows Credential Manager login entry
+# exists (presence only — the token is never parsed, logged or used; all quota
+# requests go through the official `agy usage --json` command).
+keyring-core = { version = "1", optional = true }
 
 [features]
 # [`keystore::CredentialStore`]: keys in the OS credential store via `keyring`.
-keyring = ["dep:keyring"]
+keyring = ["dep:keyring", "dep:keyring-core"]

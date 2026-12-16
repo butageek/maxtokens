@@ -1,17 +1,18 @@
 //! Provider adapters and the factory that builds them from environment keys.
 
+pub mod antigravity;
 pub mod codex;
 pub mod opencode_go;
 pub mod zai;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::Result;
 use crate::http::Http;
 use crate::keys;
-use crate::model::{Provider, Usage};
+use crate::model::{AuthKind, Provider, Usage};
 use crate::provider::Unconfigured;
 
 /// A provider to poll and how often.
@@ -23,55 +24,94 @@ pub struct Job {
 /// A key lookup: the key for a provider, or `None` when it is not configured.
 pub type KeyLookup = dyn Fn(Provider) -> Option<String>;
 
+/// Whether a local-CLI provider has a usable login at `home` (for automatic
+/// discovery). For Codex this is a parsed `auth.json`; for Antigravity it is
+/// the login location's existence (the official `agy usage --json` command
+/// decides usability and owns token refresh).
+pub fn has_local_login(provider: Provider, home: &Path) -> bool {
+    match provider {
+        Provider::Codex => codex::has_local_login(home),
+        Provider::Antigravity => antigravity::has_local_login(home),
+        _ => false,
+    }
+}
+
+/// Whether a local-CLI provider's credential file/store exists at `home`
+/// (even if malformed or expired), so explicit `--provider` selection can
+/// surface the exact diagnostic instead of a bare "not configured".
+pub fn has_local_auth_file(provider: Provider, home: &Path) -> bool {
+    match provider {
+        Provider::Codex => codex::has_auth_file(home),
+        Provider::Antigravity => antigravity::has_auth_file(home),
+        _ => false,
+    }
+}
+
 /// Builds one [`Job`] per configured provider — a provider is configured when
-/// its `*_API_KEY` environment variable is set ([`keys`]), or, for Codex,
-/// when the Codex CLI login in the resolved Codex home
-/// ([`codex::resolve_home`]) is usable. A provider without a key gets an
+/// its `*_API_KEY` environment variable is set ([`keys`]), or, for a local-CLI
+/// provider (Codex, Antigravity), when [`has_local_login`] finds a usable
+/// login in its resolved home. A provider without a key gets an
 /// [`Unconfigured`] stand-in that fails every read with the "set <VAR>" hint
 /// and never touches the network. Explicit `ids` (the `--provider` flag)
 /// replace the "every configured provider" default; an explicitly requested
-/// Codex still gets its adapter whenever `<codex_home>/auth.json` exists (so
-/// an API-key-only or malformed login surfaces its exact diagnostic offline),
-/// and an [`Unconfigured`] Codex entry otherwise.
+/// local-CLI provider still gets its adapter whenever a credential file/store
+/// exists (so a malformed or expired login surfaces its exact diagnostic
+/// offline), and an [`Unconfigured`] entry otherwise.
 pub fn build_jobs(http: Arc<dyn Http>, ids: Option<&[Provider]>) -> Result<Vec<Job>> {
     let codex_home = codex::resolve_home();
-    build_jobs_with_codex_home(http, ids, keys::from_env, codex_home.as_deref())
+    let antigravity_home = antigravity::resolve_home();
+    build_jobs_with_local_homes(http, ids, keys::from_env, move |provider| match provider {
+        Provider::Codex => codex_home.clone(),
+        Provider::Antigravity => antigravity_home.clone(),
+        _ => None,
+    })
 }
 
 /// [`build_jobs`] over an explicit key lookup (tests; no environment or
-/// filesystem access — Codex resolves through the lookup like any provider).
+/// filesystem access — local-CLI providers need explicit homes via
+/// [`build_jobs_with_local_homes`]).
 pub fn build_jobs_with(
     http: Arc<dyn Http>,
     ids: Option<&[Provider]>,
     lookup: impl Fn(Provider) -> Option<String>,
 ) -> Result<Vec<Job>> {
-    build_jobs_with_codex_home(http, ids, lookup, None)
+    build_jobs_with_local_homes(http, ids, lookup, |_| None)
 }
 
-/// [`build_jobs_with`] plus Codex discovery against an explicit Codex home:
-/// `Some(home)` selects Codex when [`codex::has_local_login`] (the default
-/// selection) and builds its adapter whenever an auth file exists (an
-/// explicit selection); `None` is the pure lookup-only selection.
+/// [`build_jobs_with`] plus Codex discovery against an explicit Codex home.
 pub fn build_jobs_with_codex_home(
     http: Arc<dyn Http>,
     ids: Option<&[Provider]>,
     lookup: impl Fn(Provider) -> Option<String>,
     codex_home: Option<&Path>,
 ) -> Result<Vec<Job>> {
+    let codex_home = codex_home.map(Path::to_path_buf);
+    build_jobs_with_local_homes(http, ids, lookup, move |provider| {
+        (provider == Provider::Codex)
+            .then(|| codex_home.clone())
+            .flatten()
+    })
+}
+
+/// [`build_jobs_with`] plus per-provider local login homes for every
+/// `AuthKind::LocalCli` provider.
+pub fn build_jobs_with_local_homes(
+    http: Arc<dyn Http>,
+    ids: Option<&[Provider]>,
+    lookup: impl Fn(Provider) -> Option<String>,
+    local_home: impl Fn(Provider) -> Option<PathBuf>,
+) -> Result<Vec<Job>> {
     let mut selected: Vec<Provider> = match ids {
         Some(ids) if !ids.is_empty() => ids.to_vec(),
-        _ => {
-            let mut selected: Vec<Provider> = Provider::ALL
-                .into_iter()
-                .filter(|p| lookup(*p).is_some())
-                .collect();
-            if let Some(home) = codex_home {
-                if codex::has_local_login(home) && !selected.contains(&Provider::Codex) {
-                    selected.push(Provider::Codex);
-                }
-            }
-            selected
-        }
+        _ => Provider::ALL
+            .into_iter()
+            .filter(|provider| {
+                lookup(*provider).is_some()
+                    || (provider.auth_kind() == AuthKind::LocalCli
+                        && local_home(*provider)
+                            .is_some_and(|home| has_local_login(*provider, &home)))
+            })
+            .collect(),
     };
     let mut seen = Vec::new();
     selected.retain(|p| {
@@ -85,14 +125,15 @@ pub fn build_jobs_with_codex_home(
     let mut jobs = Vec::with_capacity(selected.len());
     for provider in selected {
         let interval = provider.default_interval();
-        let job = if provider == Provider::Codex && codex_home.is_some() {
-            match codex_home {
-                Some(home) if codex::has_auth_file(home) => Job {
-                    provider: Box::new(codex::Codex::with_http(
-                        home.to_path_buf(),
-                        keys::base_url_from_env(Provider::Codex).as_deref(),
-                        Box::new(http.clone()),
-                    )),
+        let job = if provider.auth_kind() == AuthKind::LocalCli {
+            match local_home(provider) {
+                Some(home) if has_local_auth_file(provider, &home) => Job {
+                    provider: build_provider(
+                        provider,
+                        home.to_string_lossy().into_owned(),
+                        keys::base_url_from_env(provider).as_deref(),
+                        &http,
+                    ),
                     interval,
                 },
                 _ => Job {
@@ -123,10 +164,11 @@ pub fn build_jobs_with_codex_home(
 }
 
 /// One adapter with a key. Base URLs come from the environment override
-/// (`ZAI_API_BASE` / `CODEX_API_BASE`) or the documented default.
+/// (`ZAI_API_BASE` / `CODEX_API_BASE` / `ANTIGRAVITY_API_BASE`) or the
+/// documented default.
 ///
-/// For Codex there is no key: `key` is the Codex home directory path (the
-/// adapter re-reads `<codex_home>/auth.json` on every poll), and `base_url`
+/// For local-CLI providers there is no key: `key` is the login root path (the
+/// adapter re-reads its credential file/store on every poll), and `base_url`
 /// is the explicit override (`None` keeps env/config/default resolution
 /// inside the adapter).
 pub fn build_provider(
@@ -147,11 +189,8 @@ pub fn build_provider(
             base_url.unwrap_or(zai::DEFAULT_BASE_URL),
             http,
         )),
-        Provider::Codex => Box::new(codex::Codex::with_http(
-            std::path::PathBuf::from(key),
-            base_url,
-            http,
-        )),
+        Provider::Codex => Box::new(codex::Codex::with_http(PathBuf::from(key), base_url, http)),
+        Provider::Antigravity => Box::new(antigravity::Antigravity::new(PathBuf::from(key))),
     }
 }
 
@@ -365,6 +404,31 @@ mod tests {
         let err = readings[0].error.clone().unwrap();
         assert!(err.contains("codex login"), "{err}");
         assert!(http.seen().is_empty());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn antigravity_is_discovered_from_a_signed_in_home_by_default() {
+        let home =
+            std::env::temp_dir().join(format!("maxtokens-mod-antigravity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let cli = home.join("antigravity-cli");
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(
+            cli.join("antigravity-oauth-token"),
+            r#"{"token":{"access_token":"antigravity-tok","expiry":"2099-01-01T00:00:00Z"}}"#,
+        )
+        .unwrap();
+        let http = Arc::new(MockHttp::default());
+        let home_for_lookup = home.clone();
+        let jobs = build_jobs_with_local_homes(http, None, lookup(&[]), move |provider| {
+            (provider == Provider::Antigravity).then(|| home_for_lookup.clone())
+        })
+        .unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].provider.id(), "antigravity");
+        // Quota retrieval (official `agy usage --json`) is covered with an
+        // injected CLI runner in the provider's own unit tests.
         let _ = std::fs::remove_dir_all(&home);
     }
 }

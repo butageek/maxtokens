@@ -1,9 +1,9 @@
 //! `maxtokens-cli` — the command line face of MaxTokens.
 //!
 //! Keys come from the environment (`OPENCODE_GO_API_KEY`, `ZAI_API_KEY`);
-//! every provider whose variable is set is queried. Codex is the exception:
-//! it reads the Codex CLI's login (`~/.codex/auth.json`, or `$CODEX_HOME`)
-//! read-only whenever a ChatGPT login is present there.
+//! every provider whose variable is set is queried. Local-CLI providers are
+//! the exception: Codex reads `~/.codex/auth.json` (or `$CODEX_HOME`), and
+//! Antigravity runs the official `agy usage --json` command (CLI 1.5.22+).
 //! Exit codes: `0` every provider answered, `1` at least one provider failed
 //! (the JSON still carries the error), `2` nothing to do or bad input.
 
@@ -22,13 +22,15 @@ use usage_core::model::Provider;
     about = "See your limits before you hit them — AI coding-plan quotas in one glance.",
     long_about = "See your limits before you hit them.\n\n\
         Reads the quota windows of your AI coding plans (OpenCode Go, z.ai GLM Coding Plan, \
-        OpenAI Codex) from their usage APIs and prints them as a table or JSON.\n\n\
+        OpenAI Codex, Google Antigravity) from their usage APIs and prints them as a table or JSON.\n\n\
         Keys come from environment variables — a provider is queried when its variable is set:\n\n  \
         OPENCODE_GO_API_KEY   OpenCode Go (opencode.ai)\n  \
         ZAI_API_KEY           z.ai GLM Coding Plan, api.z.ai (ZAI_API_BASE overrides the host)\n  \
         CODEX_HOME            OpenAI Codex — no key variable: the Codex CLI login in \
         ~/.codex/auth.json (or $CODEX_HOME/auth.json) is read read-only; \
-        CODEX_API_BASE overrides the host\n\n\
+        CODEX_API_BASE overrides the host\n  \
+        ANTIGRAVITY_HOME      Google Antigravity — no key variable: uses the official \
+        `agy usage --json` command (Antigravity CLI 1.5.22+); login folder ~/.gemini\n\n\
         Windows: setx ZAI_API_KEY <key> (then open a new terminal).\n\n\
         Exit codes: 0 all providers answered · 1 a provider failed · 2 nothing configured or bad input."
 )]
@@ -45,7 +47,7 @@ struct Cli {
     #[arg(short, long, default_value_t = 60, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(usage_core::model::MIN_INTERVAL_SECS..))]
     interval: u64,
 
-    /// Only query these providers (repeatable); default: every provider whose key variable is set, plus Codex when signed in via the Codex CLI
+    /// Only query these providers (repeatable); default: every provider whose key variable is set, plus Codex/Antigravity when signed in locally
     #[arg(short, long = "provider", value_name = "ID", value_enum)]
     providers: Vec<ProviderArg>,
 }
@@ -59,6 +61,8 @@ enum ProviderArg {
     Zai,
     /// OpenAI Codex (ChatGPT subscription) — the Codex CLI login (~/.codex/auth.json or $CODEX_HOME), read read-only
     Codex,
+    /// Google Antigravity — the official `agy usage --json` command (CLI 1.5.22+), read-only
+    Antigravity,
 }
 
 impl From<ProviderArg> for Provider {
@@ -67,6 +71,7 @@ impl From<ProviderArg> for Provider {
             ProviderArg::OpencodeGo => Provider::OpenCodeGo,
             ProviderArg::Zai => Provider::Zai,
             ProviderArg::Codex => Provider::Codex,
+            ProviderArg::Antigravity => Provider::Antigravity,
         }
     }
 }

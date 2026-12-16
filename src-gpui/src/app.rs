@@ -20,7 +20,11 @@ use maxtokens_logic::flyout::WIDTH;
 use maxtokens_logic::host::{self, Host};
 use maxtokens_logic::prefs::Prefs;
 use maxtokens_logic::update::{self, Updater};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use usage_core::keystore::{self, CredentialStore, KeyInfo};
+use usage_core::model::{AuthKind, Provider};
+use usage_core::providers::{antigravity, codex};
 
 use crate::shell;
 use crate::shell::flyout::FlyoutWindow;
@@ -65,14 +69,14 @@ pub struct AppState {
 }
 
 /// The settings view's per-provider credential state: environment first,
-/// then the store, plus Codex's local CLI login against the host's Codex
-/// home (never the developer's machine beyond the resolved home).
+/// then the store, plus each local-CLI provider's login against the host's
+/// resolved login home (never the developer's machine beyond that home).
 fn load_infos(host: &Host) -> Result<Vec<KeyInfo>, usage_core::Error> {
     keystore::infos_with_local(host.keys(), usage_core::keys::from_env, |p| {
-        p.auth_kind() == usage_core::model::AuthKind::LocalCli
+        p.auth_kind() == AuthKind::LocalCli
             && host
-                .codex_home()
-                .is_some_and(usage_core::providers::codex::has_local_login)
+                .login_home(p)
+                .is_some_and(|home| usage_core::providers::has_local_login(p, &home))
     })
 }
 
@@ -82,8 +86,8 @@ impl AppState {
         updates: Arc<Updater>,
         watchdog_tx: Sender<WatchdogEvent>,
         events_rx: async_channel::Receiver<AppEvent>,
+        prefs: Prefs,
     ) -> Arc<AppState> {
-        let prefs = Prefs::load();
         let (keys, keys_error) = match load_infos(&host) {
             Ok(infos) => (infos, None),
             Err(e) => (Vec::new(), Some(e.to_string())),
@@ -128,6 +132,33 @@ impl AppState {
         let mut prefs = self.prefs();
         edit(&mut prefs);
         self.set_prefs(prefs);
+    }
+
+    /// Persists a manual local-CLI login location and rebuilds the host's
+    /// polling jobs against it. A blank `path` clears the override and falls
+    /// back to standard discovery.
+    pub fn set_login_path(&self, provider: Provider, path: Option<&str>) -> Result<(), String> {
+        if provider.auth_kind() != AuthKind::LocalCli {
+            return Err(format!(
+                "{}: manual login locations are not supported for this provider",
+                provider.id()
+            ));
+        }
+        let raw = path.map(str::trim).filter(|p| !p.is_empty());
+        let override_path = raw.map(PathBuf::from);
+        let home = match provider {
+            Provider::Codex => codex::resolve_home_with_override(override_path.as_deref()),
+            Provider::Antigravity => {
+                antigravity::resolve_home_with_override(override_path.as_deref())
+            }
+            _ => None,
+        };
+        self.host
+            .set_login_home(provider, home)
+            .map_err(|e| e.to_string())?;
+        self.edit_prefs(|prefs| prefs.set_login_path(provider.id(), path));
+        self.host.refresh();
+        Ok(())
     }
 
     /// Persists the current in-memory preferences.
@@ -241,11 +272,29 @@ impl AssetSource for AppAssets {
 /// The whole app: GPUI loop (which attaches the tray to the pre-warmed flyout
 /// HWND), then removes the tray icon on the way out.
 pub fn run(force_open: bool) -> Result<(), String> {
-    let host = Arc::new(Host::start(Arc::new(CredentialStore)));
+    let prefs = Prefs::load();
+    let mut homes = HashMap::new();
+    for provider in [Provider::Codex, Provider::Antigravity] {
+        let override_path = prefs.login_path(provider.id());
+        let home = match provider {
+            Provider::Codex => codex::resolve_home_with_override(override_path.as_deref()),
+            Provider::Antigravity => {
+                antigravity::resolve_home_with_override(override_path.as_deref())
+            }
+            _ => None,
+        };
+        if let Some(home) = home {
+            homes.insert(provider, home);
+        }
+    }
+    let host = Arc::new(Host::start_with_login_homes(
+        Arc::new(CredentialStore),
+        homes,
+    ));
     let updates = Arc::new(Updater::default());
     let (app_tx, app_rx) = async_channel::unbounded::<AppEvent>();
     let (watchdog_tx, watchdog_rx) = mpsc::channel::<WatchdogEvent>();
-    let state = AppState::new(host, updates, watchdog_tx, app_rx);
+    let state = AppState::new(host, updates, watchdog_tx, app_rx, prefs);
 
     // GPUI's default DirectComposition presentation sets
     // WS_EX_NOREDIRECTIONBITMAP on created windows; that is incompatible with

@@ -111,12 +111,16 @@ pub struct KeyInfo {
 
 /// [`KeyInfo`] for every provider, in catalog order.
 pub fn infos(store: &dyn KeyStore) -> Result<Vec<KeyInfo>> {
-    let home = crate::providers::codex::resolve_home();
-    infos_with_local(store, keys::from_env, |p| {
-        p.auth_kind() == AuthKind::LocalCli
-            && home
-                .as_deref()
-                .is_some_and(crate::providers::codex::has_local_login)
+    let codex_home = crate::providers::codex::resolve_home();
+    let antigravity_home = crate::providers::antigravity::resolve_home();
+    infos_with_local(store, keys::from_env, |p| match p {
+        Provider::Codex => codex_home
+            .as_deref()
+            .is_some_and(crate::providers::codex::has_local_login),
+        Provider::Antigravity => antigravity_home
+            .as_deref()
+            .is_some_and(crate::providers::antigravity::has_local_login),
+        _ => false,
     })
 }
 
@@ -340,7 +344,7 @@ mod tests {
         let store = MemoryStore::with(&[(Provider::Zai, "secret-value")]);
         let env = |p: Provider| (p == Provider::OpenCodeGo).then(|| "env-value".to_string());
         let infos = infos_with(&store, env).unwrap();
-        assert_eq!(infos.len(), 3);
+        assert_eq!(infos.len(), 4);
         assert_eq!(infos[0].key_var, Some("OPENCODE_GO_API_KEY"));
         assert_eq!(infos[1].key_var, Some("ZAI_API_KEY"));
         assert_eq!(infos[1].name, "z.ai GLM Coding Plan");
@@ -357,6 +361,14 @@ mod tests {
             !codex.from_env && !codex.stored && !codex.local_ready,
             "{infos:?}"
         );
+        let antigravity = &infos[3];
+        assert_eq!(antigravity.provider, Provider::Antigravity);
+        assert_eq!(antigravity.key_var, None);
+        assert_eq!(antigravity.auth_kind, AuthKind::LocalCli);
+        assert!(
+            !antigravity.from_env && !antigravity.stored && !antigravity.local_ready,
+            "{infos:?}"
+        );
         let json = serde_json::to_string(&infos).unwrap();
         assert!(
             json.contains("\"stored\":true") && json.contains("\"from_env\":true"),
@@ -371,15 +383,26 @@ mod tests {
 
     #[test]
     fn infos_with_local_reports_local_logins_and_codex_has_no_resolvable_key() {
-        let store = MemoryStore::with(&[(Provider::Codex, "not-a-key-path")]);
-        let infos = infos_with_local(&store, no_env, |p| p == Provider::Codex).unwrap();
+        let store = MemoryStore::with(&[
+            (Provider::Codex, "not-a-key-path"),
+            (Provider::Antigravity, "not-a-key-path"),
+        ]);
+        let infos = infos_with_local(&store, no_env, |p| {
+            p == Provider::Codex || p == Provider::Antigravity
+        })
+        .unwrap();
         assert!(infos[2].local_ready, "{infos:?}");
+        assert!(infos[3].local_ready, "{infos:?}");
         assert!(!infos[2].stored, "Codex never stores a key: {infos:?}");
+        assert!(
+            !infos[3].stored,
+            "Antigravity never stores a key: {infos:?}"
+        );
         assert!(!infos[0].local_ready && !infos[1].local_ready, "{infos:?}");
-        // Even a stored value is never resolved as a Codex key.
-        assert!(resolve_with(Provider::Codex, &store, no_env)
-            .unwrap()
-            .is_none());
+        // Even a stored value is never resolved as a local-CLI key.
+        for provider in [Provider::Codex, Provider::Antigravity] {
+            assert!(resolve_with(provider, &store, no_env).unwrap().is_none());
+        }
     }
 
     #[test]

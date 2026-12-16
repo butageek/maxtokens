@@ -11,9 +11,11 @@
 //! destination atomically on Windows and Unix).
 //!
 //! The schema is plain camel-free serde: `theme`, `layout`, `metric`,
-//! `settings_bounds`. All fields are optional when reading, so a file written
+//! `settings_bounds`, `login_paths` (manual local-CLI login locations keyed
+//! by provider id). All fields are optional when reading, so a file written
 //! by an older version keeps working.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -163,6 +165,11 @@ pub struct Prefs {
     /// The settings window's last geometry, if it has been shown and moved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings_bounds: Option<Bounds>,
+    /// Manual local-CLI login locations, keyed by provider id (`codex` → a
+    /// folder or UNC path); blank entries are removed. Absent means default
+    /// discovery (`CODEX_HOME`, then `~/.codex`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub login_paths: BTreeMap<String, String>,
 }
 
 impl Default for Prefs {
@@ -172,11 +179,35 @@ impl Default for Prefs {
             layout: Layout::Detailed,
             metric: Metric::Left,
             settings_bounds: None,
+            login_paths: BTreeMap::new(),
         }
     }
 }
 
 impl Prefs {
+    /// The manual login location for `provider`, trimmed; `None` when unset
+    /// or blank.
+    pub fn login_path(&self, provider: &str) -> Option<PathBuf> {
+        self.login_paths
+            .get(provider)
+            .map(|path| path.trim())
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Sets (or clears, when blank) the manual login location for `provider`.
+    pub fn set_login_path(&mut self, provider: &str, path: Option<&str>) {
+        match path.map(str::trim).filter(|path| !path.is_empty()) {
+            Some(path) => {
+                self.login_paths
+                    .insert(provider.to_string(), path.to_string());
+            }
+            None => {
+                self.login_paths.remove(provider);
+            }
+        }
+    }
+
     /// `%APPDATA%\MaxTokens\settings.json` (with `$HOME/.config` as the
     /// non-Windows fallback so a Linux smoke build never panics). `None` when
     /// neither variable is set.
@@ -299,6 +330,32 @@ mod tests {
     }
 
     #[test]
+    fn login_paths_trim_clear_and_round_trip() {
+        let dir = temp_dir("login-paths");
+        let path = dir.join("settings.json");
+        let mut prefs = Prefs::default();
+        prefs.set_login_path("codex", Some("  /custom/codex  "));
+        assert_eq!(
+            prefs.login_path("codex"),
+            Some(PathBuf::from("/custom/codex"))
+        );
+        assert_eq!(prefs.login_path("other"), None);
+        prefs.save_to(&path).unwrap();
+        let loaded = Prefs::load_from(&path);
+        assert_eq!(
+            loaded.login_path("codex"),
+            Some(PathBuf::from("/custom/codex"))
+        );
+
+        prefs.set_login_path("codex", Some("   "));
+        assert_eq!(prefs.login_path("codex"), None);
+        assert!(!serde_json::to_string(&prefs)
+            .unwrap()
+            .contains("login_paths"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_missing_file_is_the_default_and_not_an_error() {
         let dir = temp_dir("missing");
         assert_eq!(Prefs::load_from(&dir.join("none.json")), Prefs::default());
@@ -324,7 +381,7 @@ mod tests {
     fn round_trips_every_field_through_an_atomic_write() {
         let dir = temp_dir("roundtrip");
         let path = dir.join("settings.json");
-        let prefs = Prefs {
+        let mut prefs = Prefs {
             theme: Theme::Dark,
             layout: Layout::Compact,
             metric: Metric::Used,
@@ -334,7 +391,9 @@ mod tests {
                 width: 620.0,
                 height: 580.0,
             }),
+            login_paths: BTreeMap::new(),
         };
+        prefs.set_login_path("codex", Some("/custom/codex"));
         prefs.save_to(&path).unwrap();
         assert_eq!(Prefs::load_from(&path), prefs);
         // No temp file survives a successful write, and a second write replaces
