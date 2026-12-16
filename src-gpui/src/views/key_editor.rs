@@ -4,7 +4,7 @@
 //! Credential Manager + `Host::reconfigure`), Remove. An environment variable
 //! wins over the store, so the field disappears and the badge says which
 //! variable to clear instead. Codex (`AuthKind::LocalCli`) has no input at
-//! all: it shows the local CLI login state with Test/Recheck actions.
+//! all: it shows the local CLI login state with a single Recheck action.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
@@ -450,9 +450,8 @@ fn begin_detect(
 }
 
 /// The body of a local-CLI provider's card (Codex / Antigravity): the login
-/// is read read-only from the selected environment's folder. **Test** fetches
-/// the quota once through that login; **Recheck** re-reads it after
-/// reconfiguring the host (e.g. right after signing in again).
+/// is read read-only from the selected environment's folder. **Recheck**
+/// rebuilds the host, fetches the quota once, and reports the result.
 fn local_cli_card(
     mut card: Div,
     editor: &KeyEditor,
@@ -528,38 +527,6 @@ fn local_cli_card(
             )),
     );
 
-    let test_this = this.clone();
-    let test_state = std::sync::Arc::clone(&view.state);
-    let test = outline_button(
-        ("key-test", editor.input.entity_id()),
-        if editor.testing { "Testing…" } else { "Test" },
-        !busy,
-    )
-    .on_click(move |_, window, cx| {
-        let state = std::sync::Arc::clone(&test_state);
-        let weak = test_this.clone();
-        let _ = weak.update(cx, |view, cx| {
-            if let Some(editor) = view.editor_mut(provider) {
-                editor.testing = true;
-                editor.status = None;
-            }
-            cx.notify();
-        });
-        let task = cx
-            .background_executor()
-            .spawn(async move { state.host.test_key(provider, "") });
-        window
-            .spawn(cx, async move |cx| {
-                let result = task.await;
-                let _ = cx.update(|window, cx| {
-                    let _ = weak.update(cx, |view, cx| {
-                        view.finish_test(provider, result, window, cx)
-                    });
-                });
-            })
-            .detach();
-    });
-
     let recheck_this = this.clone();
     let recheck_state = std::sync::Arc::clone(&view.state);
     let recheck = pill_button(
@@ -583,9 +550,10 @@ fn local_cli_card(
             cx.notify();
         });
         let task = cx.background_executor().spawn(async move {
-            state.host.reconfigure().map_err(|e| e.to_string())?;
-            state.host.refresh();
-            Ok::<(), String>(())
+            state
+                .host
+                .recheck_provider(provider, std::time::Duration::from_secs(30))
+                .map_err(|e| e.to_string())
         });
         window
             .spawn(cx, async move |cx| {
@@ -604,7 +572,6 @@ fn local_cli_card(
             .flex()
             .items_center()
             .gap(px(6.0))
-            .child(test)
             .child(recheck)
             .child(div().flex_1())
             .child(text(

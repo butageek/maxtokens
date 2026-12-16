@@ -194,30 +194,29 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// After a local-CLI **Recheck**: the host has been reconfigured, so
-    /// re-read the credential state (the badge follows `local_ready`) and
-    /// say whether the login is there now.
+    /// After a local-CLI **Recheck**: the host was rebuilt and the provider's
+    /// first reading awaited, so update the credential badge and report the
+    /// quota result (or the exact login error).
     pub(crate) fn finish_recheck(
         &mut self,
         provider: Provider,
-        result: Result<(), String>,
+        result: Result<usage_core::model::Usage, String>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.state.refresh_keys();
-        self.state.host.refresh();
-        let connected = self
-            .state
-            .keys()
-            .into_iter()
-            .any(|info| info.provider == provider && info.local_ready);
-        let name = local_cli_name(provider);
         let status = match result {
-            Ok(()) if connected => Ok(format!("Connected — {name} login found.")),
-            Ok(()) => Err(format!(
-                "Still not signed in — {}. Then Recheck.",
-                local_cli_signin_hint(provider)
-            )),
+            Ok(usage) => match usage.error {
+                Some(error) => Err(error),
+                None if usage.windows.is_empty() => Ok(format!(
+                    "Connected — {} login found.",
+                    local_cli_name(provider)
+                )),
+                None => Ok(format!(
+                    "Connected — {} quota windows.",
+                    usage.windows.len()
+                )),
+            },
             Err(error) => Err(error),
         };
         if let Some(editor) = self.editor_mut(provider) {

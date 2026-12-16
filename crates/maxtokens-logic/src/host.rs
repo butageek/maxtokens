@@ -213,6 +213,31 @@ impl Host {
             .wait_first_round(timeout)
     }
 
+    /// Rebuilds the jobs and waits for `provider`'s first reading (the
+    /// settings view's Recheck action for local-CLI providers). Falls back to
+    /// a one-shot read when no job was created, so a missing/malformed login
+    /// still surfaces the adapter's diagnostic.
+    pub fn recheck_provider(&self, provider: Provider, timeout: Duration) -> Result<Usage> {
+        self.reconfigure()?;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(reading) = self.readings().into_iter().find(|u| u.provider == provider) {
+                if reading.fetched_at.is_some() || reading.error.is_some() {
+                    return Ok(reading);
+                }
+            } else {
+                return self.test_key(provider, "");
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(Error::Other(format!(
+                    "{}: timed out checking the login",
+                    provider.id()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// One reading with `raw_key` — the settings view's "Test" button —
     /// without saving anything. A blank `raw_key` tests the key the app is
     /// already using (environment, then the store). Never fails on a rejected
@@ -771,6 +796,30 @@ mod tests {
         // Clearing the home removes Codex again.
         host.set_codex_home(None).unwrap();
         assert!(host.readings().is_empty(), "{:?}", host.readings());
+    }
+
+    #[test]
+    fn recheck_provider_rebuilds_and_returns_the_first_reading() {
+        let home = TempCodexHome::with_auth(
+            r#"{"tokens":{"access_token":"good","account_id":"acct-synthetic"}}"#,
+        );
+        let host = Host::with_http_and_codex_home(
+            codex_fake_http(),
+            Arc::new(MemoryStore::new()),
+            Some(home.0.clone()),
+        )
+        .unwrap();
+        let usage = host
+            .recheck_provider(Provider::Codex, Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(usage.windows.len(), 2, "{usage:?}");
+        assert!(usage.error.is_none(), "{usage:?}");
+
+        let host = Host::with_http(fake_http(), Arc::new(MemoryStore::new())).unwrap();
+        let err = host
+            .recheck_provider(Provider::Codex, Duration::from_secs(1))
+            .unwrap_err();
+        assert!(err.to_string().contains("codex login"), "{err}");
     }
 
     #[test]

@@ -69,8 +69,8 @@ Two sources, one order — environment first, then the OS credential store
   **read-only on every poll** — it never redeems the refresh token, never
   calls the OAuth token endpoint and never writes the file (the CLI owns
   rotation; re-reading means its refresh is picked up on the next poll).
-  The settings card shows **connected** / **not signed in**, **Test** /
-  **Recheck**, and a **Login location** selector (**Windows** / **WSL**):
+  The settings card shows **connected** / **not signed in**, **Recheck**,
+  and a **Login location** selector (**Windows** / **WSL**):
   `maxtokens-logic::login::detect` auto-detects the chosen environment's
   Codex home (Windows: local `CODEX_HOME`, else `%USERPROFILE%\.codex`; WSL:
   `wsl.exe -l -q` then each distro's `${CODEX_HOME:-$HOME/.codex}`, preferring
@@ -388,8 +388,8 @@ build:
    freshness/error bars, hover detail with used/left + exact reset time.
 8. **Keys:** Test (no save), Save (Credential Manager entry `maxtokens`),
    Remove; env-var providers show the **environment** badge and no field.
-   Codex: after `codex login`, the card shows **connected** with only
-   Test/Recheck; `auth.json` is byte-identical afterwards (never refreshed
+   Codex: after `codex login`, the card shows **connected** and the single
+   **Recheck** action; `auth.json` is byte-identical afterwards (never refreshed
    or rewritten by MaxTokens), and a `codex` refresh is picked up on the
    next poll with no restart.
 9. **Single instance:** launch `maxtokens.exe` again → the running flyout
