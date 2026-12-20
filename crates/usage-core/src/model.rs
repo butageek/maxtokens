@@ -37,8 +37,7 @@ pub enum Provider {
     /// read read-only from `~/.codex/auth.json`.
     #[serde(rename = "codex")]
     Codex,
-    /// Google Antigravity (Antigravity app / `agy` CLI login), read read-only
-    /// from the OS credential store or `~/.gemini` token files.
+    /// Google Antigravity quota from the official `agy usage --json` command.
     #[serde(rename = "antigravity")]
     Antigravity,
 }

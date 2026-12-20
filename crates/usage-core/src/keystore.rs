@@ -104,8 +104,8 @@ pub struct KeyInfo {
     pub from_env: bool,
     /// A key is saved in the store (shadowed while `from_env` is true).
     pub stored: bool,
-    /// A usable local CLI login exists (Codex only; always `false` in the
-    /// pure [`infos_with`]).
+    /// Local login discovery found a candidate. Only agy can confirm an
+    /// Antigravity login by successfully returning usage.
     pub local_ready: bool,
 }
 

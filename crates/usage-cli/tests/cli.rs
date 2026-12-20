@@ -231,3 +231,51 @@ fn bad_input_is_a_usage_error() {
         assert!(stderr(&out).contains("interval"), "{:?}", stderr(&out));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_uses_the_cli_even_without_token_files() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("maxtokens-agy-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join(".gemini")).unwrap();
+    let agy = dir.join("official cli");
+    fs::write(
+        &agy,
+        format!(
+            r#"#!/bin/sh
+[ "$#" = 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 1
+[ -z "$OPENCODE_GO_API_KEY$ZAI_API_KEY" ] || exit 2
+echo private-diagnostic >&2
+printf '%s' '{}'
+"#,
+            include_str!("../../usage-core/fixtures/antigravity_quota.json")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut cli = Command::new(BIN);
+    cli.env_clear()
+        .env("HOME", &dir)
+        .env("ANTIGRAVITY_CLI_PATH", &agy)
+        .arg("--json");
+    let out = cli.output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let readings: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(readings[0]["provider"], "antigravity");
+    assert_eq!(readings[0]["windows"].as_array().unwrap().len(), 4);
+    assert!(!stderr(&out).contains("private-diagnostic"));
+
+    cli.args(["--provider", "antigravity"])
+        .env("OPENCODE_GO_API_KEY", "synthetic")
+        .env("ZAI_API_KEY", "synthetic");
+    assert!(cli.output().unwrap().status.success());
+    fs::write(&agy, "#!/bin/sh\necho private-diagnostic\nexit 9\n").unwrap();
+    let failure = cli.output().unwrap();
+    assert_eq!(failure.status.code(), Some(1));
+    assert!(stdout(&failure).contains("exit 9"));
+    assert!(!stdout(&failure).contains("private-diagnostic"));
+    fs::remove_dir_all(dir).unwrap();
+}

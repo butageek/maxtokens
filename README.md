@@ -47,7 +47,7 @@ Downloads the latest release, verifies its SHA-256 against `SHA256SUMS.txt`, ins
 irm https://raw.githubusercontent.com/butageek/maxtokens/main/tools/uninstall.ps1 | iex
 ```
 
-Installed with `-InstallDir`? Pass the same `-InstallDir` to the uninstaller; it only acts on a folder that holds `maxtokens.exe`.
+Installed with `-InstallDir`? Pass the same `-InstallDir` to the uninstaller; it only acts on a folder that holds `maxtokens.exe`. A shared custom folder is safe to use: the installer records the files it placed there (`.maxtokens-install.json`) and never overwrites or deletes an unrelated `LICENSE`/`README.md`/`update.log`, nor a PATH entry that predates the install — uninstall removes only what the install added.
 
 Windows PowerShell 5.1 cannot `iex` a script with a parameter block. There, save the script and run it as a file (the same form works for `uninstall.ps1`):
 
@@ -65,7 +65,9 @@ Codex (ChatGPT Plus/Pro/Business/Team/Enterprise/Go/…) quotas come from the **
 
 ## Google Antigravity
 
-Antigravity quotas (Gemini Models and Claude/GPT Models, each with weekly and 5-hour remaining fractions) are obtained **only through the official Antigravity CLI**: MaxTokens runs `agy usage --json` (CLI 1.5.22+) and parses its reported groups. MaxTokens never reads an Antigravity OAuth token and never calls Google's quota API itself — the official CLI owns login, token refresh and its request identity, and its output is used read-only. In Settings → Providers → Antigravity choose **Windows** or **WSL**: Windows detects `%USERPROFILE%\.gemini` and runs `agy` on Windows (the app/CLI login is shared); WSL queries `wsl.exe`, prefers a distro with an Antigravity login, and resolves `~/.gemini` to `\\wsl.localhost\<distro>\home\<user>\.gemini`, running `agy usage --json` inside that distro. If Antigravity is signed in only in the Windows desktop app, install the Antigravity CLI (`agy`, which shares that login) or use the WSL CLI. `ANTIGRAVITY_HOME` overrides the login folder; `ANTIGRAVITY_CLI_PATH` overrides the `agy` executable.
+Antigravity quotas (Gemini Models and Claude/GPT Models, each with weekly and 5-hour remaining fractions) are obtained **only through the official Antigravity CLI**: MaxTokens runs `agy usage --json` (CLI 1.5.22+) and parses its reported groups. MaxTokens never reads an Antigravity OAuth token and never calls Google's quota API itself — the official CLI owns login, token refresh and its request identity, and its output is used read-only. In Settings → Providers → Antigravity choose **Windows** or **WSL**: Windows checks for the `%USERPROFILE%\.gemini` folder and an installed `agy` (or a login file’s existence) without querying Google credentials in Credential Manager; WSL queries `wsl.exe`, prefers a distro with an Antigravity login, and resolves `~/.gemini` to `\\wsl.localhost\<distro>\home\<user>\.gemini`, running `agy usage --json` inside that distro. If Antigravity is signed in only in the Windows desktop app, install the Antigravity CLI (`agy`, which shares that login) or use the WSL CLI. The connected badge requires a successful quota reading.
+
+`ANTIGRAVITY_HOME` overrides the folder used for discovery. The CLI chooses the account in its own environment. MaxTokens looks for `agy` in the user’s `.local/bin` and on PATH. To select a specific installation, set `ANTIGRAVITY_CLI_PATH` to the absolute path of the official executable in that environment.
 
 ## Design notes
 

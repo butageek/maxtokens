@@ -13,7 +13,18 @@
 # Only acts on a folder that holds maxtokens.exe: an explicit -InstallDir that
 # does not (a checkout, a shared tools folder) is reported and left alone, and
 # so is "not installed" in the default folder - installed elsewhere? Pass
-# -InstallDir. MaxTokens keeps almost no data (saved keys live in Windows
+# -InstallDir.
+#
+# Shared custom -InstallDir: only what the installer recorded in
+# .maxtokens-install.json (and that nobody has since modified) is removed;
+# an unrelated LICENSE/README.md/update.log/staging file, or a PATH entry
+# that predates the install, is left alone. Without a receipt (installs from
+# before receipts existed) the dedicated default folder keeps the old
+# cleanup, while a custom folder loses only maxtokens.exe. Only the target
+# folder is touched - e.g. a custom uninstall no longer deletes update.log
+# from the default folder.
+#
+# MaxTokens keeps almost no data (saved keys live in Windows
 # Credential Manager; the settings window's position in
 # %APPDATA%\com.butageek.maxtokens), so there is little to lose; -PurgeData also
 # deletes that folder, and %APPDATA%\maxtokens should a future version ever keep
@@ -43,6 +54,8 @@ if (-not $InstallDirSupplied) {
 
 function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Note([string]$msg) { Write-Host "    $msg" -ForegroundColor DarkGray }
+
+$ReceiptFileName = '.maxtokens-install.json'
 
 function Get-MaxTokensProcesses {
     try {
@@ -129,15 +142,125 @@ function Remove-StartMenuShortcut {
     }
 }
 
+function Test-PathEntryMatches([string]$Entry, [string]$Dir) {
+    $seps = [char[]]@('\', '/')
+    $normalizedEntry = $Entry.Trim().Trim('"').TrimEnd($seps)
+    $normalizedDir = $Dir.Trim().Trim('"').TrimEnd($seps)
+    if ([string]::Equals($normalizedEntry, $normalizedDir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $expanded = [Environment]::ExpandEnvironmentVariables($normalizedEntry).TrimEnd($seps)
+    return [string]::Equals($expanded, $normalizedDir, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-UserPathHas([string]$dir) {
+    $userPath = Get-UserPath
+    foreach ($entry in ($userPath.Value -split ';')) {
+        if (Test-PathEntryMatches $entry $dir) { return $true }
+    }
+    return $false
+}
+
 function Remove-PathEntry([string]$dir) {
-    $trimmedDir = $dir.TrimEnd('\')
     $userPath = Get-UserPath
     $entries = @($userPath.Value -split ';')
-    $isEntry = { param($e) [string]::Equals($e.TrimEnd('\'), $trimmedDir, [StringComparison]::OrdinalIgnoreCase) }
+    $isEntry = { param($e) Test-PathEntryMatches $e $dir }
     if (@($entries | Where-Object { $_ -ne '' -and (& $isEntry $_) }).Count -gt 0) {
         Write-Step 'Removing the PATH entry'
         $kept = @($entries | Where-Object { $_ -ne '' -and -not (& $isEntry $_) })
         Set-UserPath ($kept -join ';') $userPath.Kind
+    }
+}
+
+# ------------------------------------------------------------ ownership ----
+# Same receipt the installer writes (.maxtokens-install.json): a file is
+# proven ours when the receipt recorded its SHA-256 and it is still
+# byte-identical. Pre-receipt installs have no receipt: in the dedicated
+# default folder the old cleanup still applies; in a custom folder only
+# maxtokens.exe (the explicit uninstall target) is removed.
+function Get-CanonicalDir([string]$Dir) {
+    if ($Dir -and (Test-Path -LiteralPath $Dir)) {
+        try { return (Resolve-Path -LiteralPath $Dir).Path } catch { }
+    }
+    return $Dir
+}
+
+function Test-SamePath([string]$A, [string]$B) {
+    if (-not $A -or -not $B) { return $false }
+    $seps = [char[]]@('\', '/')
+    return [string]::Equals($A.TrimEnd($seps), $B.TrimEnd($seps), [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-FileSha256([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() } catch { return $null }
+}
+
+function Get-ReceiptPath([string]$Dir) { Join-Path $Dir $ReceiptFileName }
+
+# Receipt keys are untrusted input (anyone can write the receipt file):
+# only a plain base name may ever be resolved inside the install dir - no
+# directory/drive parts, wildcards, trailing dots/spaces or device names.
+function Test-PlainFileName([string]$Name) {
+    if (-not $Name) { return $false }
+    if ($Name -match '[\\/:*?"<>|\x00-\x1f]') { return $false }
+    if ($Name.Trim() -ne $Name -or $Name.EndsWith('.')) { return $false }
+    if ($Name -in @('.', '..')) { return $false }
+    if ([IO.Path]::GetFileName($Name) -cne $Name) { return $false }
+    $stem = ($Name -split '\.')[0]
+    if ($stem -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { return $false }
+    return $true
+}
+
+# A receipt that does not fully validate counts as no receipt at all, which
+# makes every caller conservative (nothing is deleted on its say-so).
+function Read-InstallReceipt([string]$Dir) {
+    $path = Get-ReceiptPath $Dir
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $receipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        if ($receipt.format -ne 1) { return $null }
+        if ($null -ne $receipt.pathAdded -and $receipt.pathAdded -isnot [bool]) { return $null }
+        if ($null -ne $receipt.files) {
+            if ($receipt.files -is [string] -or $receipt.files -is [array]) { return $null }
+            foreach ($prop in $receipt.files.PSObject.Properties) {
+                if (-not (Test-PlainFileName $prop.Name)) { return $null }
+                if ($prop.Value -isnot [string] -or $prop.Value -notmatch '^[0-9a-fA-F]{64}$') { return $null }
+            }
+        }
+        return $receipt
+    }
+    catch { return $null }
+}
+
+function Get-ReceiptFileHash($Receipt, [string]$Name) {
+    if (-not $Receipt -or -not $Receipt.files) { return $null }
+    if (-not (Test-PlainFileName $Name)) { return $null }
+    $prop = $Receipt.files.PSObject.Properties[$Name]
+    if ($prop) { return [string]$prop.Value }
+    return $null
+}
+
+function Test-ReceiptOwnsFile($Receipt, [string]$Dir, [string]$Name) {
+    if (-not (Test-PlainFileName $Name)) { return $false }
+    $recorded = Get-ReceiptFileHash $Receipt $Name
+    if (-not $recorded) { return $false }
+    $current = Get-FileSha256 (Join-Path $Dir $Name)
+    return ($current -and [string]::Equals($current, $recorded, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Remove-AuxFile {
+    param([string]$Dir, [string]$Name, $Receipt, [bool]$IsDefaultDir)
+    if (-not (Test-PlainFileName $Name)) {
+        Write-Note "left receipt entry '$Name' in place (not a plain file name)"
+        return
+    }
+    $path = Join-Path $Dir $Name
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    $owned = (Test-ReceiptOwnsFile $Receipt $Dir $Name) -or ((-not $Receipt) -and $IsDefaultDir)
+    if ($owned) {
+        try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }
+    }
+    else {
+        Write-Note "left $path in place (not proven to be MaxTokens files - shared folder?)"
     }
 }
 
@@ -153,18 +276,81 @@ function Remove-IfEmpty([string]$dir) {
     }
 }
 
-function Remove-InstallFiles([string]$dir) {
-    Write-Step "Removing $dir"
-    foreach ($name in @('maxtokens.exe', 'LICENSE', 'README.md', 'update.log', 'maxtokens.exe.new')) {
-        $path = Join-Path $dir $name
-        if (Test-Path -LiteralPath $path) {
-            try { Remove-Item -LiteralPath $path -Force } catch { Write-Warning "could not remove ${path}: $_" }
+# PATH entry: remove only when this install added it (receipt), or for a
+# pre-receipt install in the dedicated default folder. A shared folder's
+# pre-existing entry belongs to whatever else uses that folder.
+function Remove-OwnedPathEntry {
+    param([string]$Dir, $Receipt, [bool]$IsDefaultDir)
+    if ($Receipt) {
+        if ($Receipt.pathAdded) { Remove-PathEntry $Dir }
+        elseif (Test-UserPathHas $Dir) { Write-Note 'left the user PATH entry in place (it predates this install)' }
+    }
+    elseif ($IsDefaultDir) { Remove-PathEntry $Dir }
+    elseif (Test-UserPathHas $Dir) { Write-Note 'left the user PATH entry in place (no receipt proves MaxTokens added it)' }
+}
+
+function Remove-InstallFiles {
+    param([string]$Dir, $Receipt, [bool]$IsDefaultDir)
+    Write-Step "Removing $Dir"
+    # The exe is the explicit uninstall target: always remove it.
+    $exePath = Join-Path $Dir 'maxtokens.exe'
+    if (Test-Path -LiteralPath $exePath) {
+        try { Remove-Item -LiteralPath $exePath -Force } catch { Write-Warning "could not remove ${exePath}: $_" }
+    }
+    foreach ($name in @('LICENSE', 'README.md')) {
+        Remove-AuxFile -Dir $Dir -Name $name -Receipt $Receipt -IsDefaultDir $IsDefaultDir
+    }
+    if ($Receipt -and $Receipt.files) {
+        foreach ($prop in $Receipt.files.PSObject.Properties) {
+            if ($prop.Name -like '*.dll') {
+                Remove-AuxFile -Dir $Dir -Name $prop.Name -Receipt $Receipt -IsDefaultDir $IsDefaultDir
+            }
         }
     }
-    Remove-IfEmpty $dir
+    # update.log: the app writes it only in the dedicated default dir
+    # (update.rs), so in a custom folder any update.log is not ours - leave
+    # it, whenever it appeared. In the default dir it is the app log: remove.
+    $logPath = Join-Path $Dir 'update.log'
+    if (Test-Path -LiteralPath $logPath) {
+        if ($IsDefaultDir) {
+            try { Remove-Item -LiteralPath $logPath -Force } catch { Write-Warning "could not remove ${logPath}: $_" }
+        }
+        else {
+            Write-Note "left $logPath in place (the app logs only in the default folder)"
+        }
+    }
+    # Staging leftovers from an interrupted install: remove only in the
+    # dedicated default dir. In a shared folder even a GUID-shaped staging
+    # name may be another program's file, so it is left (and never claimed).
+    $stagingLike = @(Get-ChildItem -LiteralPath $Dir -Filter 'maxtokens.exe.new.*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^maxtokens\.exe\.new\.[0-9a-fA-F]{32}$' })
+    if ($IsDefaultDir) {
+        foreach ($staged in $stagingLike) {
+            try { Remove-Item -LiteralPath $staged.FullName -Force } catch { Write-Warning "could not remove $($staged.FullName): $_" }
+        }
+        if (-not $Receipt) {
+            $legacyStaged = Join-Path $Dir 'maxtokens.exe.new'
+            if (Test-Path -LiteralPath $legacyStaged) {
+                try { Remove-Item -LiteralPath $legacyStaged -Force } catch { Write-Warning "could not remove ${legacyStaged}: $_" }
+            }
+        }
+    }
+    elseif ($stagingLike.Count -gt 0) {
+        Write-Note "left $($stagingLike.Count) staging file(s) in place (shared folder)"
+    }
+    if ($Receipt) {
+        $receiptPath = Get-ReceiptPath $Dir
+        try { Remove-Item -LiteralPath $receiptPath -Force } catch { Write-Warning "could not remove ${receiptPath}: $_" }
+    }
+    Remove-IfEmpty $Dir
 }
 
 # --------------------------------------------------------------- main ------
+# Guarded so tools/tests/test_install_scripts.ps1 can dot-source the helpers
+# without uninstalling anything; file/iex execution runs as before.
+if ($MyInvocation.InvocationName -ne '.') {
+$InstallDir = Get-CanonicalDir $InstallDir
+$receipt = Read-InstallReceipt $InstallDir
+$isDefaultDir = Test-SamePath $InstallDir (Get-CanonicalDir $DefaultInstallDir)
 $targetExe = Join-Path $InstallDir 'maxtokens.exe'
 if (-not (Test-Path -LiteralPath $targetExe)) {
     $hint = if ($InstallDirSupplied) { ' Pass the folder MaxTokens was installed to.' } else { ' Installed elsewhere? Pass -InstallDir <folder>.' }
@@ -173,18 +359,8 @@ if (-not (Test-Path -LiteralPath $targetExe)) {
 else {
     Stop-MaxTokens -ExePath $targetExe
     Remove-StartMenuShortcut
-    Remove-PathEntry $InstallDir
-    Remove-InstallFiles $InstallDir
-    # A custom -InstallDir still leaves update.log (the in-app updater's
-    # transcript) in the default folder.
-    if ($DefaultInstallDir -ne $InstallDir) {
-        $log = Join-Path $DefaultInstallDir 'update.log'
-        if (Test-Path -LiteralPath $log) {
-            Write-Step "Removing $log"
-            try { Remove-Item -LiteralPath $log -Force } catch { }
-        }
-        Remove-IfEmpty $DefaultInstallDir
-    }
+    Remove-OwnedPathEntry -Dir $InstallDir -Receipt $receipt -IsDefaultDir $isDefaultDir
+    Remove-InstallFiles -Dir $InstallDir -Receipt $receipt -IsDefaultDir $isDefaultDir
     Write-Host 'MaxTokens uninstalled.' -ForegroundColor Green
 }
 
@@ -199,4 +375,5 @@ if ($PurgeData) {
             try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch { Write-Warning "could not remove ${dataDir}: $_" }
         }
     }
+}
 }

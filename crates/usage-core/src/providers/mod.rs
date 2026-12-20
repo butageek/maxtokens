@@ -15,6 +15,20 @@ use crate::keys;
 use crate::model::{AuthKind, Provider, Usage};
 use crate::provider::Unconfigured;
 
+/// Use the Windows system launcher for both login detection and usage.
+/// A portable app can be launched from a directory containing other exes.
+#[cfg(windows)]
+pub fn wsl_command() -> Result<std::process::Command> {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| crate::Error::Other("cannot locate Windows System32".into()))?;
+    let mut command = std::process::Command::new(root.join("System32/wsl.exe"));
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    Ok(command)
+}
+
 /// A provider to poll and how often.
 pub struct Job {
     pub provider: Box<dyn crate::provider::Provider>,
@@ -42,7 +56,7 @@ pub fn has_local_login(provider: Provider, home: &Path) -> bool {
 pub fn has_local_auth_file(provider: Provider, home: &Path) -> bool {
     match provider {
         Provider::Codex => codex::has_auth_file(home),
-        Provider::Antigravity => antigravity::has_auth_file(home),
+        Provider::Antigravity => antigravity::has_local_login(home),
         _ => false,
     }
 }
@@ -164,11 +178,11 @@ pub fn build_jobs_with_local_homes(
 }
 
 /// One adapter with a key. Base URLs come from the environment override
-/// (`ZAI_API_BASE` / `CODEX_API_BASE` / `ANTIGRAVITY_API_BASE`) or the
+/// (`ZAI_API_BASE` / `CODEX_API_BASE`) or the
 /// documented default.
 ///
 /// For local-CLI providers there is no key: `key` is the login root path (the
-/// adapter re-reads its credential file/store on every poll), and `base_url`
+/// Codex adapter reads auth.json, Antigravity runs agy), and `base_url`
 /// is the explicit override (`None` keeps env/config/default resolution
 /// inside the adapter).
 pub fn build_provider(
@@ -414,11 +428,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         let cli = home.join("antigravity-cli");
         std::fs::create_dir_all(&cli).unwrap();
-        std::fs::write(
-            cli.join("antigravity-oauth-token"),
-            r#"{"token":{"access_token":"antigravity-tok","expiry":"2099-01-01T00:00:00Z"}}"#,
-        )
-        .unwrap();
+        std::fs::write(cli.join("antigravity-oauth-token"), "").unwrap();
         let http = Arc::new(MockHttp::default());
         let home_for_lookup = home.clone();
         let jobs = build_jobs_with_local_homes(http, None, lookup(&[]), move |provider| {

@@ -414,29 +414,21 @@ fn exp_from_claims(claims: &serde_json::Value) -> Option<i64> {
 
 // --- base URL -----------------------------------------------------------------
 
-/// `<codex_home>/config.toml`'s `chatgpt_base_url`, by a deliberately small
-/// line parser (the CLI's own config format for this one key: strip `#`
-/// comments, match `chatgpt_base_url = "…"` or `'…'`, trim).
+/// Only the root setting can route authenticated requests. Identical text
+/// inside a multiline string or a nested table has no authority over the URL.
 fn read_config_base_url(home: &Path) -> Option<String> {
     let contents = std::fs::read_to_string(home.join("config.toml")).ok()?;
     parse_config_base_url(&contents)
 }
 
 fn parse_config_base_url(contents: &str) -> Option<String> {
-    for line in contents.lines() {
-        let line = line.split('#').next().unwrap_or("");
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        if key.trim() != "chatgpt_base_url" {
-            continue;
-        }
-        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
-        if let Some(value) = trimmed_non_empty(Some(value)) {
-            return Some(value);
-        }
+    #[derive(Deserialize)]
+    struct Config {
+        chatgpt_base_url: Option<String>,
     }
-    None
+
+    let config = toml::from_str::<Config>(contents).ok()?;
+    trimmed_non_empty(config.chatgpt_base_url.as_deref())
 }
 
 /// Trims whitespace and trailing slashes; an empty value falls back to the
@@ -1086,7 +1078,7 @@ mod tests {
     }
 
     #[test]
-    fn config_toml_chatgpt_base_url_line_parser() {
+    fn config_toml_chatgpt_base_url() {
         assert_eq!(
             parse_config_base_url("chatgpt_base_url = \"https://proxy.example/base\"\n"),
             Some("https://proxy.example/base".into())
@@ -1499,6 +1491,30 @@ mod tests {
         home.write_auth(r#"{"auth_mode":"chatgpt"}"#);
         let err = adapter.usage().unwrap_err();
         assert!(err.to_string().contains("no access token"), "{err}");
+    }
+
+    #[test]
+    fn only_a_top_level_setting_can_route_codex_credentials() {
+        let home = TempHome::new();
+        home.write_auth(&auth_with_token("synthetic"));
+        let mut urls = vec![];
+        for config in [
+            "[mcp_servers.demo.env]\nchatgpt_base_url = 'https://nested.example'\n",
+            "developer_instructions = '''\nchatgpt_base_url = 'https://text.example'\n'''\n",
+        ] {
+            home.write_config(config);
+            let http = Arc::new(MockHttp::ok(&fixture("codex_usage.json")));
+            Codex::with_http(home.path(), None, Box::new(http.clone()))
+                .usage()
+                .unwrap();
+            let seen = http.seen();
+            assert!(seen[0]
+                .headers
+                .iter()
+                .any(|(name, _)| *name == "Authorization"));
+            urls.push(seen[0].url.clone());
+        }
+        assert_eq!(urls, vec!["https://chatgpt.com/backend-api/wham/usage"; 2]);
     }
 
     #[test]

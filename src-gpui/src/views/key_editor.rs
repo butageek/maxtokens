@@ -18,8 +18,8 @@ use usage_core::model::{AuthKind, Provider};
 
 use crate::theme::Palette;
 use crate::views::{
-    local_cli_credential_file, local_cli_location_name, local_cli_name, local_cli_signin_hint,
-    message_bar, pill_button, segmented, tag, text, BarTone, SegmentStyle,
+    local_cli_location_name, local_cli_signin_hint, message_bar, pill_button, segmented, tag, text,
+    BarTone, SegmentStyle,
 };
 
 use super::settings_window::SettingsView;
@@ -164,9 +164,14 @@ pub fn render(
         .or(effective_login_path.as_deref())
         .map(LoginEnv::from_path);
     let subtitle = if auth_kind == AuthKind::LocalCli {
+        let source = if provider == Provider::Antigravity {
+            "agy usage --json"
+        } else {
+            "Codex CLI (read-only)"
+        };
         match selected_env {
-            Some(env) => format!("{} · {} (read-only)", env.label(), local_cli_name(provider)),
-            None => format!("{} (read-only)", local_cli_name(provider)),
+            Some(env) => format!("{} · {source}", env.label()),
+            None => source.to_string(),
         }
     } else {
         format!(
@@ -200,7 +205,14 @@ pub fn render(
                         .child(subtitle),
                 ),
         );
-    if auth_kind == AuthKind::LocalCli {
+    if provider == Provider::Antigravity {
+        header = header.child(match view.antigravity_connected {
+            Some(true) => tag("connected", p.success_bg, p.success_fg, None),
+            Some(false) => tag("check CLI", p.surface_muted, p.text_secondary, None),
+            None if local_ready => tag("checking", p.surface_muted, p.text_secondary, None),
+            None => tag("not detected", p.surface_muted, p.text_secondary, None),
+        });
+    } else if auth_kind == AuthKind::LocalCli {
         header = header.child(if local_ready {
             tag("connected", p.success_bg, p.success_fg, None)
         } else {
@@ -449,9 +461,7 @@ fn begin_detect(
         .detach();
 }
 
-/// The body of a local-CLI provider's card (Codex / Antigravity): the login
-/// is read read-only from the selected environment's folder. **Recheck**
-/// rebuilds the host, fetches the quota once, and reports the result.
+/// Local provider settings. Recheck fetches quota in the selected environment.
 fn local_cli_card(
     mut card: Div,
     editor: &KeyEditor,
@@ -575,18 +585,18 @@ fn local_cli_card(
             .child(recheck)
             .child(div().flex_1())
             .child(text(
-                format!(
-                    "Read-only: MaxTokens never refreshes or rewrites {}.",
-                    local_cli_credential_file(provider)
-                ),
+                if provider == Provider::Antigravity {
+                    "Only agy handles your Google login."
+                } else {
+                    "MaxTokens never refreshes or rewrites auth.json."
+                },
                 10.0,
                 p.text_tertiary,
             )),
     )
     .child(text(
         format!(
-            "Uses your {} login (read-only). {} if you are not signed in, then Recheck.",
-            local_cli_name(provider),
+            "{} if you are not signed in, then Recheck.",
             local_cli_signin_hint(provider)
         ),
         10.5,

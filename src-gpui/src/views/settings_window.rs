@@ -46,6 +46,7 @@ pub struct SettingsView {
     seen_prefs: u64,
     seen_keys: u64,
     seen_updates: u64,
+    pub(crate) antigravity_connected: Option<bool>,
     dark: bool,
     last_bounds: Option<SavedBounds>,
     last_bounds_save: Instant,
@@ -85,6 +86,7 @@ impl SettingsView {
             seen_prefs: u64::MAX,
             seen_keys: u64::MAX,
             seen_updates: u64::MAX,
+            antigravity_connected: None,
             dark,
             last_bounds: None,
             last_bounds_save: Instant::now(),
@@ -104,6 +106,24 @@ impl SettingsView {
         let keys = self.state.keys_revision();
         if keys != self.seen_keys {
             self.seen_keys = keys;
+            dirty = true;
+        }
+        // Discovery only finds a candidate. The CLI owns authentication.
+        let connected = self
+            .state
+            .host
+            .readings()
+            .into_iter()
+            .find(|usage| usage.provider == Provider::Antigravity)
+            .and_then(|usage| {
+                if usage.error.is_some() {
+                    Some(false)
+                } else {
+                    usage.fetched_at.map(|_| true)
+                }
+            });
+        if connected != self.antigravity_connected {
+            self.antigravity_connected = connected;
             dirty = true;
         }
         let updates = self.state.updates.revision();
@@ -247,6 +267,9 @@ impl SettingsView {
         let label = env.label();
         let name = local_cli_name(provider);
         let status = match result {
+            Ok(()) if connected && provider == Provider::Antigravity => {
+                Ok(format!("{label} — using `agy usage --json` for quota."))
+            }
             Ok(()) if connected => Ok(format!("{label} — {name} login found.")),
             Ok(()) => Err(format!(
                 "{label} — no {name} login found there. {} then Recheck.",
@@ -616,7 +639,7 @@ impl SettingsView {
             .child(section_title(
                 p,
                 "Providers",
-                "API keys are kept in Windows Credential Manager; environment variables always win. Codex and Antigravity read your local login read-only.",
+                "Environment variables take priority over saved keys in Windows Credential Manager. Codex uses your local login. Antigravity uses the official agy CLI.",
             ));
         if let Some(error) = self.state.keys_error() {
             page = page.child(message_bar(
@@ -641,7 +664,7 @@ impl SettingsView {
             }
         }
         page.child(text(
-            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling. For Codex and Antigravity, the login location is auto-detected from the chosen Windows or WSL environment; nothing is pasted, refreshed or rewritten.",
+            "Test sends one request with the pasted key and saves nothing. Save writes the key for this Windows user and restarts that provider's polling. Choose Windows or WSL for local logins. MaxTokens reads Codex auth.json. The official agy CLI handles Antigravity sign-in and refresh.",
             10.5,
             p.text_tertiary,
         ))

@@ -83,15 +83,15 @@ Two sources, one order — environment first, then the OS credential store
   Antigravity OAuth token or calls Google's quota API itself**. It runs the
   official Antigravity CLI's `agy usage --json` (CLI 1.5.22+) and parses the
   reported groups; the official tool owns login, token refresh and request
-  identity. On Windows the login root is `%USERPROFILE%\.gemini` (the app and
-  `agy` share the OS credential entry, checked for presence only; contents are
-  never parsed, logged or sent); if WSL is selected, MaxTokens runs
+  identity. On Windows the login root is `%USERPROFILE%\.gemini` (discovery checks file
+  metadata and the installed CLI only, never Google credentials in the OS
+  store). Only a successful usage call confirms the login. If WSL is selected, MaxTokens runs
   `wsl.exe -d <distro> … agy usage --json` inside the distro. Its settings
   card has the same **Windows** / **WSL** selector, saving
   `login_paths.antigravity` (the `.gemini` root). The command maps the Gemini
   and Claude/GPT groups' 5-hour/weekly `remaining_fraction`s to windows;
   `ANTIGRAVITY_HOME` overrides the folder and `ANTIGRAVITY_CLI_PATH` the
-  executable.
+  absolute path to the official executable.
 
 `usage-core`'s `keyring` feature stays off by default (CLI and Linux gates
 never compile it), on in `src-gpui/Cargo.toml`. Tests use `MemoryStore`;
@@ -324,7 +324,16 @@ the official installer is the upgrader**; the app's update action runs it.
   dots in the name get 8.3 short-form TEMP/LOCALAPPDATA (canonicalize with
   `Resolve-Path`/`GetFolderPath`, use `-LiteralPath`, guard cleanup with
   try/catch); the user PATH is read/written through the registry API so its
-  REG_EXPAND_SZ kind and `%VAR%` entries survive.
+  REG_EXPAND_SZ kind and `%VAR%` entries survive. A custom `-InstallDir`
+  may be shared: the installer records what it placed there (SHA-256 per
+  file, plus whether it added the PATH entry) in `.maxtokens-install.json`
+  and stages the exe under a GUID name; install/uninstall only overwrite
+  or delete recorded, unmodified files with plain base names (receipt
+  entries are untrusted - a malformed receipt counts as no receipt).
+  `update.log` and staging files are only ever removed from the dedicated
+  default dir (the old behaviour there covers pre-receipt installs).
+  Covered by `tools/tests/test_install_scripts.ps1` (PATH stubbed; the
+  real-registry end-to-end section is opt-in for disposable CI runners).
 
 ## Providers
 

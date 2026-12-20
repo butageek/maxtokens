@@ -93,6 +93,18 @@ jobs:
           }
           if ($failed) { exit 1 }
 
+      # Shared custom -InstallDir data-loss regressions: the installer must
+      # not overwrite/delete unrelated files or a pre-existing PATH entry,
+      # and a receipt-owned install/uninstall must still clean up fully.
+      # PATH behaviour is stub-tested by default; the env var additionally
+      # opts into the real-registry end-to-end section, safe only because
+      # this runner is disposable (normal local/Python runs never set it).
+      - name: Shared InstallDir script tests (tools/tests/test_install_scripts.ps1)
+        shell: pwsh
+        run: |
+          $env:MAXTOKENS_RUN_E2E_INSTALL_TESTS = '1'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools/tests/test_install_scripts.ps1
+
       - name: Tests (workspace)
         run: cargo test --workspace
 

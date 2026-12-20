@@ -32,8 +32,19 @@
 #   3. Starts MaxTokens (-NoLaunch to skip)
 #
 # MaxTokens keeps no data files (keys come from the environment); the install
-# dir only ever holds maxtokens.exe and update.log, the transcript of an
-# in-app update. Uninstall: tools/uninstall.ps1.
+# dir only ever holds maxtokens.exe, LICENSE/README.md from the zip, the
+# receipt (.maxtokens-install.json, see below) and update.log, the transcript
+# of an in-app update. Uninstall: tools/uninstall.ps1.
+#
+# A custom -InstallDir may be a shared folder (D:\Tools) holding other
+# programs' files: the installer never overwrites (or claims, even when
+# byte-identical) a LICENSE/README.md/DLL it did not place there earlier -
+# provenance is the receipt's SHA-256 record - stages the exe under a GUID
+# name, and records whether it added the PATH entry, so the uninstaller
+# removes exactly what this install added and nothing else. update.log is
+# only ever removed from the default dir, the only place the app writes it.
+# The default dir (%LOCALAPPDATA%\MaxTokens) is dedicated to MaxTokens, so
+# files are updated/removed there as before, incl. for pre-receipt installs.
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
@@ -74,9 +85,11 @@ $ProgressPreference = 'SilentlyContinue'
 # TEMP/LOCALAPPDATA, which trips Remove-Item in Windows PowerShell 5.1 - and
 # we do not want a short path baked into the shortcut either.
 $TempRoot = (Resolve-Path -LiteralPath $env:TEMP).Path
+$DefaultInstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MaxTokens'
 if ($InstallDir -eq '') {
-    $InstallDir = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MaxTokens'
+    $InstallDir = $DefaultInstallDir
 }
+$ReceiptFileName = '.maxtokens-install.json'
 
 function Write-Step([string]$msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Note([string]$msg) { Write-Host "    $msg" -ForegroundColor DarkGray }
@@ -291,26 +304,160 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     }
 }
 
+function Test-PathEntryMatches([string]$Entry, [string]$Dir) {
+    $seps = [char[]]@('\', '/')
+    $normalizedEntry = $Entry.Trim().Trim('"').TrimEnd($seps)
+    $normalizedDir = $Dir.Trim().Trim('"').TrimEnd($seps)
+    if ([string]::Equals($normalizedEntry, $normalizedDir, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $expanded = [Environment]::ExpandEnvironmentVariables($normalizedEntry).TrimEnd($seps)
+    return [string]::Equals($expanded, $normalizedDir, [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Test-UserPathHas([string]$dir) {
     $userPath = Get-UserPath
     foreach ($entry in ($userPath.Value -split ';')) {
-        if ([string]::Equals($entry.TrimEnd('\'), $dir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-            return $true
-        }
+        if (Test-PathEntryMatches $entry $dir) { return $true }
     }
     return $false
 }
 
+# Returns $true only when this call added the entry: a PATH entry that was
+# already there (a shared tools folder) is not ours to remove on uninstall.
 function Add-InstallDirToUserPath([string]$dir) {
+    if (Test-UserPathHas $dir) { return $false }
     $userPath = Get-UserPath
-    if (Test-UserPathHas $dir) { return }
     Write-Step "Adding $dir to the user PATH"
     $trimmed = $userPath.Value.TrimEnd(';')
     $newPath = if ($trimmed) { "$trimmed;$dir" } else { $dir }
     Set-UserPath $newPath $userPath.Kind
+    return $true
+}
+
+# ------------------------------------------------------------ ownership ----
+# The receipt records, by SHA-256, the auxiliary files this installer placed
+# (LICENSE/README.md/DLLs) plus whether it added the PATH entry. In a shared
+# custom -InstallDir an existing file with no matching receipt entry is
+# somebody else's - even when byte-identical: leave it (warn), never adopt
+# it. The dedicated default dir is ours by definition, so upgrades replace
+# files there as before.
+function Get-CanonicalDir([string]$Dir) {
+    if ($Dir -and (Test-Path -LiteralPath $Dir)) {
+        try { return (Resolve-Path -LiteralPath $Dir).Path } catch { }
+    }
+    return $Dir
+}
+
+function Test-SamePath([string]$A, [string]$B) {
+    if (-not $A -or -not $B) { return $false }
+    $seps = [char[]]@('\', '/')
+    return [string]::Equals($A.TrimEnd($seps), $B.TrimEnd($seps), [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-FileSha256([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $null }
+    try { return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() } catch { return $null }
+}
+
+function Get-ReceiptPath([string]$Dir) { Join-Path $Dir $ReceiptFileName }
+
+# Receipt keys are untrusted input (anyone can write the receipt file):
+# only a plain base name may ever be resolved inside the install dir - no
+# directory/drive parts, wildcards, trailing dots/spaces or device names.
+function Test-PlainFileName([string]$Name) {
+    if (-not $Name) { return $false }
+    if ($Name -match '[\\/:*?"<>|\x00-\x1f]') { return $false }
+    if ($Name.Trim() -ne $Name -or $Name.EndsWith('.')) { return $false }
+    if ($Name -in @('.', '..')) { return $false }
+    if ([IO.Path]::GetFileName($Name) -cne $Name) { return $false }
+    $stem = ($Name -split '\.')[0]
+    if ($stem -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$') { return $false }
+    return $true
+}
+
+# A receipt that does not fully validate counts as no receipt at all, which
+# makes every caller conservative (nothing is claimed or deleted on its say-so).
+function Read-InstallReceipt([string]$Dir) {
+    $path = Get-ReceiptPath $Dir
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try {
+        $receipt = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        if ($receipt.format -ne 1) { return $null }
+        if ($null -ne $receipt.pathAdded -and $receipt.pathAdded -isnot [bool]) { return $null }
+        if ($null -ne $receipt.files) {
+            if ($receipt.files -is [string] -or $receipt.files -is [array]) { return $null }
+            foreach ($prop in $receipt.files.PSObject.Properties) {
+                if (-not (Test-PlainFileName $prop.Name)) { return $null }
+                if ($prop.Value -isnot [string] -or $prop.Value -notmatch '^[0-9a-fA-F]{64}$') { return $null }
+            }
+        }
+        return $receipt
+    }
+    catch { return $null }
+}
+
+function Get-ReceiptFileHash($Receipt, [string]$Name) {
+    if (-not $Receipt -or -not $Receipt.files) { return $null }
+    if (-not (Test-PlainFileName $Name)) { return $null }
+    $prop = $Receipt.files.PSObject.Properties[$Name]
+    if ($prop) { return [string]$prop.Value }
+    return $null
+}
+
+# Proven ours: the receipt recorded this file, and it is byte-identical to
+# what we placed (nobody edited or replaced it since).
+function Test-ReceiptOwnsFile($Receipt, [string]$Dir, [string]$Name) {
+    if (-not (Test-PlainFileName $Name)) { return $false }
+    $recorded = Get-ReceiptFileHash $Receipt $Name
+    if (-not $recorded) { return $false }
+    $current = Get-FileSha256 (Join-Path $Dir $Name)
+    return ($current -and [string]::Equals($current, $recorded, [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Write-InstallReceipt {
+    param([string]$Dir, [hashtable]$Files, [bool]$PathAdded)
+    $receipt = [pscustomobject]@{
+        format    = 1
+        files     = $Files
+        pathAdded = $PathAdded
+    }
+    $json = $receipt | ConvertTo-Json -Depth 4
+    Set-Content -LiteralPath (Get-ReceiptPath $Dir) -Value $json -Encoding UTF8
+}
+
+function Copy-OwnedAuxFile {
+    param([string]$Source, [string]$DestDir, [string]$Name, $Receipt, [bool]$IsDefaultDir, [hashtable]$Recorded)
+    if (-not (Test-PlainFileName $Name)) {
+        Write-Warning "skipping payload file with an unsafe name: $Name"
+        return
+    }
+    $dest = Join-Path $DestDir $Name
+    if (-not (Test-Path -LiteralPath $dest)) {
+        Copy-Item -LiteralPath $Source -Destination $dest -Force
+        $hash = Get-FileSha256 $dest
+        if ($hash) { $Recorded[$Name] = $hash }
+        return
+    }
+    # Existing file. Only ours to update when the receipt proves we placed
+    # it (unmodified since) or this is the dedicated default dir. Byte-
+    # identical content alone never proves provenance in a shared folder:
+    # an unowned file is left alone and NOT recorded, even if identical.
+    if (-not $IsDefaultDir -and -not (Test-ReceiptOwnsFile $Receipt $DestDir $Name)) {
+        Write-Warning "leaving existing $dest in place (not installed by MaxTokens - shared folder?)"
+        return
+    }
+    $srcHash = Get-FileSha256 $Source
+    $destHash = Get-FileSha256 $dest
+    if ($srcHash -and $destHash -and ($srcHash -eq $destHash)) { $Recorded[$Name] = $destHash; return }
+    Copy-Item -LiteralPath $Source -Destination $dest -Force
+    $hash = Get-FileSha256 $dest
+    if ($hash) { $Recorded[$Name] = $hash }
 }
 
 # ------------------------------------------------------------ install ------
+# Guarded so the test script (tools/tests/test_install_scripts.ps1) can
+# dot-source the helpers above without running an install; running the file
+# or irm|iex has an InvocationName other than '.', so installs run as before.
+if ($MyInvocation.InvocationName -ne '.') {
 $tempDirs = @()
 try {
     $release = Resolve-Release
@@ -328,13 +475,19 @@ try {
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     $InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
     $targetExe = Join-Path $InstallDir 'maxtokens.exe'
+    $isDefaultDir = Test-SamePath $InstallDir (Get-CanonicalDir $DefaultInstallDir)
+    $previousReceipt = Read-InstallReceipt $InstallDir
+    $recordedFiles = @{}
+    $pathAdded = if ($previousReceipt) { [bool]$previousReceipt.pathAdded } else { $false }
 
     Stop-MaxTokens -ExePath $targetExe
 
     # Copy beside the target, then rename over it: a half-written exe never
     # sits at maxtokens.exe, whatever happens during the copy. Same folder, so
-    # the move is a rename; -Force overwrites the old file (PS 5.1 and 7).
-    $staged = "$targetExe.new"
+    # the move is a rename; -Force overwrites the old file (PS 5.1 and 7). The
+    # staging name is GUID-suffixed so a shared folder's pre-existing files
+    # are never clobbered or cleaned up by a failed copy.
+    $staged = "$targetExe.new." + [guid]::NewGuid().ToString('N')
     try {
         Copy-Item -LiteralPath $exe -Destination $staged -Force
         Move-Item -LiteralPath $staged -Destination $targetExe -Force
@@ -346,12 +499,12 @@ try {
     # Future-proofing: if a release ever ships helper DLLs next to the exe,
     # bring them along (MSVC builds link everything statically today).
     Get-ChildItem -LiteralPath $binDir -Filter '*.dll' -ErrorAction SilentlyContinue | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $InstallDir -Force
+        Copy-OwnedAuxFile -Source $_.FullName -DestDir $InstallDir -Name $_.Name -Receipt $previousReceipt -IsDefaultDir $isDefaultDir -Recorded $recordedFiles
     }
     foreach ($doc in @('LICENSE', 'README.md')) {
         $src = Join-Path $binDir $doc
         if (Test-Path -LiteralPath $src) {
-            Copy-Item -LiteralPath $src -Destination (Join-Path $InstallDir $doc) -Force
+            Copy-OwnedAuxFile -Source $src -DestDir $InstallDir -Name $doc -Receipt $previousReceipt -IsDefaultDir $isDefaultDir -Recorded $recordedFiles
         }
     }
 
@@ -367,7 +520,17 @@ try {
     $shortcut.Description = 'MaxTokens - AI coding-plan quotas in the tray'
     $shortcut.Save()
 
-    if ($AddToPath) { Add-InstallDirToUserPath $InstallDir }
+    if ($AddToPath) {
+        if (Add-InstallDirToUserPath $InstallDir) { $pathAdded = $true }
+    }
+
+    # Record what this install placed (and whether the PATH entry is ours to
+    # remove on uninstall). A receipt failure must not abort an install that
+    # already replaced the exe; the uninstaller is conservative without one.
+    try {
+        Write-InstallReceipt -Dir $InstallDir -Files $recordedFiles -PathAdded $pathAdded
+    }
+    catch { Write-Warning "could not record the install receipt in ${InstallDir}: $_" }
 }
 finally {
     # Cleanup is cosmetic: -ErrorAction alone cannot suppress terminating
@@ -394,3 +557,4 @@ else { Write-Host "MaxTokens $versionText installed." -ForegroundColor Green }
 Write-Host 'Look for the tray icon. Keys come from the environment: OPENCODE_GO_API_KEY, ZAI_API_KEY'
 Write-Host '(Windows: setx ZAI_API_KEY <key>, then a new terminal).'
 if ($NoLaunch) { Write-Host "Start it from the Start menu or: `"$targetExe`"" }
+}

@@ -35,14 +35,6 @@ const CLI_TIMEOUT: Duration = Duration::from_secs(90);
 const CLI_UPDATE_HINT: &str = "Update Antigravity CLI to 1.5.22+ (`agy usage --json`), or open \
      Antigravity and sign in again.";
 
-#[cfg(all(windows, feature = "keyring"))]
-const KEYRING_TARGETS: [&str; 4] = [
-    "gemini:antigravity",
-    "gemini/antigravity",
-    "antigravity:antigravity",
-    "antigravity-cli:antigravity",
-];
-
 /// Runs the official Antigravity CLI for a login root and returns its stdout.
 type Runner = Box<dyn Fn(&Path) -> Result<String> + Send + Sync>;
 
@@ -146,56 +138,24 @@ fn token_files(home: &Path) -> Vec<PathBuf> {
     ]
 }
 
-#[cfg(all(windows, feature = "keyring"))]
-fn is_wsl_unc_path(path: &Path) -> bool {
-    let lower = path.to_string_lossy().to_ascii_lowercase();
-    lower.starts_with(r"\\wsl.localhost\") || lower.starts_with(r"\\wsl$\")
+/// File metadata only. File contents are private to the official CLI.
+pub fn has_auth_file(home: &Path) -> bool {
+    token_files(home).iter().any(|path| path.is_file())
 }
 
-/// Whether the login location exists: a token file (any contents — the
-/// official CLI decides whether it is usable) or, on Windows outside a WSL
-/// path, the shared Credential Manager entry written by the Antigravity
-/// app/CLI. The credential is checked for presence only; its contents are
-/// never parsed, logged or sent.
-pub fn has_auth_file(home: &Path) -> bool {
-    if token_files(home).iter().any(|path| path.is_file()) {
+/// Discover possible logins without opening files or querying a credential
+/// store. A native CLI can keep its entire session in the OS store, leaving
+/// just a profile directory. Only a successful usage call confirms login.
+pub fn has_local_login(home: &Path) -> bool {
+    if has_auth_file(home) {
         return true;
     }
-    #[cfg(all(windows, feature = "keyring"))]
-    {
-        !is_wsl_unc_path(home) && windows_credential_present()
+    #[cfg(windows)]
+    if wsl_distro_from_home(home).is_some() {
+        // A Windows agy installation says nothing about the selected distro.
+        return home.join("antigravity-cli").is_dir();
     }
-    #[cfg(not(all(windows, feature = "keyring")))]
-    {
-        let _ = home;
-        false
-    }
-}
-
-/// Whether the login location exists (login usability is decided by the
-/// official CLI on each poll, which also refreshes its own token when needed).
-pub fn has_local_login(home: &Path) -> bool {
-    has_auth_file(home)
-}
-
-#[cfg(all(windows, feature = "keyring"))]
-fn windows_credential_present() -> bool {
-    use std::collections::HashMap;
-    if keyring::Entry::store_status().is_err() {
-        return false;
-    }
-    for target in KEYRING_TARGETS {
-        let modifiers = HashMap::from([("target", target)]);
-        let Ok(entry) =
-            keyring_core::Entry::new_with_modifiers("gemini", "antigravity", &modifiers)
-        else {
-            continue;
-        };
-        if entry.get_secret().is_ok_and(|secret| !secret.is_empty()) {
-            return true;
-        }
-    }
-    false
+    home.is_dir() && agy_binary().is_some()
 }
 
 // --- official CLI invocation ------------------------------------------------
@@ -220,44 +180,45 @@ fn wsl_distro_from_home(home: &Path) -> Option<String> {
 
 /// The shell script run inside WSL: asks the official `agy` CLI for quota
 /// output from the distro home. No token is read or exported by MaxTokens.
-#[cfg(windows)]
+#[cfg(any(windows, all(test, unix)))]
 const WSL_AGY_SCRIPT: &str = r#"cd "$HOME" 2>/dev/null || exit 1
-if [ -n "$ANTIGRAVITY_CLI_PATH" ] && [ -x "$ANTIGRAVITY_CLI_PATH" ]; then
-  exec "$ANTIGRAVITY_CLI_PATH" usage --json
+if [ -n "$ANTIGRAVITY_CLI_PATH" ]; then
+  agy_path=$ANTIGRAVITY_CLI_PATH
+elif [ -x "$HOME/.local/bin/agy" ]; then
+  agy_path=$HOME/.local/bin/agy
+else
+  agy_path=$(command -v agy)
 fi
-if command -v agy >/dev/null 2>&1; then
-  exec agy usage --json
-fi
-if [ -x "$HOME/.local/bin/agy" ]; then
-  exec "$HOME/.local/bin/agy" usage --json
-fi
+case "$agy_path" in
+  /*) exec "$agy_path" usage --json ;;
+esac
 exit 127"#;
 
-fn agy_binary(home: &Path) -> PathBuf {
-    if let Ok(path) = std::env::var("ANTIGRAVITY_CLI_PATH") {
-        let path = path.trim();
-        if !path.is_empty() {
-            return PathBuf::from(path);
-        }
+/// Resolve the installed CLI independently of the selected login folder.
+/// Never search beside a portable MaxTokens exe or in the working directory.
+fn agy_binary() -> Option<PathBuf> {
+    if let Some(path) = env_dir("ANTIGRAVITY_CLI_PATH") {
+        return (path.is_absolute() && path.is_file()).then_some(path);
     }
-    if let Some(parent) = home.parent() {
-        for relative in [".local/bin/agy.exe", ".local/bin/agy"] {
-            let candidate = parent.join(relative);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-    }
-    PathBuf::from("agy")
+    let (profile, name) = if cfg!(windows) {
+        ("USERPROFILE", "agy.exe")
+    } else {
+        ("HOME", "agy")
+    };
+    let local_bin = env_dir(profile).map(|home| home.join(".local/bin"));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    local_bin
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 fn official_usage_command(home: &Path) -> Result<Command> {
     #[cfg(windows)]
     if let Some(distro) = wsl_distro_from_home(home) {
-        use std::os::windows::process::CommandExt;
-        let mut command = Command::new("wsl.exe");
-        // A GUI-subsystem process must not flash a console window.
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut command = super::wsl_command()?;
         command.args(["-d", &distro, "-e", "sh", "-c", WSL_AGY_SCRIPT]);
         let temp = std::env::temp_dir();
         if temp.is_dir() {
@@ -265,7 +226,12 @@ fn official_usage_command(home: &Path) -> Result<Command> {
         }
         return Ok(command);
     }
-    let mut command = Command::new(agy_binary(home));
+    let mut command = Command::new(agy_binary().ok_or_else(cli_not_found)?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     command.args(["usage", "--json"]);
     if let Some(dir) = home.parent() {
         if dir.is_dir() {
@@ -280,50 +246,45 @@ fn run_official_usage(home: &Path) -> Result<String> {
     run_with_timeout(&mut command, CLI_TIMEOUT)
 }
 
+fn cli_not_found() -> Error {
+    Error::Other(
+        "antigravity: official Antigravity CLI (`agy`) was not found. \
+         Install CLI 1.5.22+ or set ANTIGRAVITY_CLI_PATH to its absolute path, then Recheck."
+            .to_string(),
+    )
+}
+
 fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String> {
     command
+        .env_remove("OPENCODE_GO_API_KEY")
+        .env_remove("ZAI_API_KEY")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::null());
     let mut child = command.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            Error::Other(
-                "antigravity: official Antigravity CLI (`agy`) was not found. \
-                 Install Antigravity CLI 1.5.22+ (or choose the WSL login), then Recheck."
-                    .to_string(),
-            )
+            cli_not_found()
         } else {
             Error::Other(format!(
                 "antigravity: cannot run the official `agy` CLI: {e}"
             ))
         }
     })?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
+    let mut stdout = child.stdout.take().expect("piped stdout");
     let out_reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut out) = stdout {
-            let _ = out.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let err_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr {
-            let _ = err.read_to_end(&mut buf);
-        }
-        buf
+        stdout.read_to_end(&mut buf).map(|_| buf)
     });
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
+            Ok(Some(status)) if !status.success() || out_reader.is_finished() => break status,
+            // A descendant may still have stdout open. Never block on the reader
+            // beyond the deadline, even after the launcher has exited.
+            Ok(_) => {
                 if started.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = out_reader.join();
-                    let _ = err_reader.join();
                     return Err(Error::Other(
                         "antigravity: `agy usage --json` timed out — run `agy` once to sign in \
                          and check the CLI, then Recheck."
@@ -335,16 +296,12 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String> 
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = out_reader.join();
-                let _ = err_reader.join();
                 return Err(Error::Other(format!(
                     "antigravity: cannot wait for the official `agy` CLI: {e}"
                 )));
             }
         }
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let _stderr = err_reader.join().unwrap_or_default();
     if !status.success() {
         return Err(Error::Other(format!(
             "antigravity: official `agy usage --json` failed (exit {}). {}",
@@ -352,6 +309,11 @@ fn run_with_timeout(command: &mut Command, timeout: Duration) -> Result<String> 
             CLI_UPDATE_HINT
         )));
     }
+    let stdout = out_reader
+        .join()
+        .ok()
+        .and_then(|result| result.ok())
+        .ok_or_else(|| Error::Other("antigravity: cannot read CLI output".into()))?;
     String::from_utf8(stdout).map_err(|_| {
         Error::protocol(
             Provider::Antigravity.id(),
@@ -411,7 +373,11 @@ pub fn parse_usage(body: &str) -> Result<Vec<QuotaWindow>> {
     let output: CliOutput = serde_json::from_str(body).map_err(|e| {
         Error::protocol(
             Provider::Antigravity.id(),
-            format!("cannot parse `agy usage --json` output: {e}"),
+            format!(
+                "cannot parse `agy usage --json` output at line {}, column {}",
+                e.line(),
+                e.column()
+            ),
         )
     })?;
     if output
@@ -703,6 +669,37 @@ mod tests {
     }
 
     #[test]
+    fn malformed_cli_output_does_not_expose_account_data() {
+        let error = parse_usage(r#"{"command":"private-value"}"#).unwrap_err();
+        assert!(!error.to_string().contains("private-value"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_script_uses_only_usage_json_and_fails_closed_on_bad_override() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = temp_home(None);
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let agy = bin.join("agy");
+        fs::write(&agy, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        fs::set_permissions(&agy, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["-c", WSL_AGY_SCRIPT]);
+        assert_eq!(
+            run_with_timeout(&mut command, Duration::from_secs(3)).unwrap(),
+            "usage\n--json\n"
+        );
+        command.env("ANTIGRAVITY_CLI_PATH", "relative");
+        assert!(run_with_timeout(&mut command, Duration::from_secs(3)).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn adapter_passes_the_login_root_to_the_official_cli_runner() {
         let home = temp_home(None);
         let seen = Arc::new(Mutex::new(None));
@@ -731,15 +728,13 @@ mod tests {
     }
 
     #[test]
-    fn login_presence_is_file_existence_plus_windows_credential_presence() {
+    fn discovery_accepts_a_file_marker_without_parsing_it() {
         let malformed = temp_home(Some("not json — never parsed"));
         assert!(has_local_login(&malformed));
-        assert!(has_auth_file(&malformed));
         fs::remove_dir_all(&malformed).unwrap();
 
         let missing = temp_home(None);
-        assert!(!has_auth_file(&missing));
-        assert!(!has_local_login(&missing));
+        assert!(!has_local_login(&missing.join("absent")));
         fs::remove_dir_all(&missing).unwrap();
     }
 

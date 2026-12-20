@@ -95,14 +95,6 @@ pub fn local_cli_signin_hint(provider: Provider) -> &'static str {
     }
 }
 
-/// The credential file name for the card's read-only note.
-pub fn local_cli_credential_file(provider: Provider) -> &'static str {
-    match provider {
-        Provider::Antigravity => "the Antigravity OAuth token",
-        _ => "auth.json",
-    }
-}
-
 /// A provider's mark in a rounded tile: z.ai keeps its ink tile; OpenCode and
 /// Codex use the quiet bordered tile.
 pub fn provider_tile(p: &Palette, provider: Provider, size: f32) -> Div {

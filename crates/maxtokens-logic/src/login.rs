@@ -5,9 +5,8 @@
 //!
 //! * Codex — the folder holding `auth.json`: local `CODEX_HOME` or
 //!   `%USERPROFILE%\.codex` on Windows; `${CODEX_HOME:-$HOME/.codex}` in WSL.
-//! * Antigravity — the folder holding its token files (`~/.gemini`):
-//!   `%USERPROFILE%\.gemini` on Windows (the app also uses the Windows
-//!   Credential Manager); `$HOME/.gemini` in WSL.
+//! * Antigravity — the CLI profile directory (`%USERPROFILE%\.gemini` on
+//!   Windows, `$HOME/.gemini` in WSL). Only agy handles credentials.
 //!
 //! WSL discovery asks `wsl.exe` for the distro list and each distro's login
 //! root, preferring the first distro whose login is usable, and returns the
@@ -128,17 +127,12 @@ fn wsl_home_script(provider: Provider) -> &'static str {
 }
 
 #[cfg(windows)]
-fn wsl_command() -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    let mut command = std::process::Command::new("wsl.exe");
-    // A GUI-subsystem process must not flash a console window for the probe.
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    command
-}
+use usage_core::providers::wsl_command;
 
 #[cfg(windows)]
 fn detect_wsl_home(provider: Provider) -> Result<PathBuf, String> {
     let list = wsl_command()
+        .map_err(|e| e.to_string())?
         .args(["-l", "-q"])
         .output()
         .map_err(|e| format!("cannot run wsl.exe: {e}"))?;
@@ -158,6 +152,7 @@ fn detect_wsl_home(provider: Provider) -> Result<PathBuf, String> {
     let mut last_error: Option<String> = None;
     for distro in distros {
         let output = match wsl_command()
+            .map_err(|e| e.to_string())?
             .args(["-d", &distro, "-e", "sh", "-c", script])
             .output()
         {
